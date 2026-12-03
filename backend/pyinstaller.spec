@@ -4,7 +4,8 @@ from PyInstaller.building.api import EXE, PYZ
 from PyInstaller.utils.hooks import copy_metadata
 
 noconsole_str = os.getenv('DECKY_NOCONSOLE', '0')
-noconsole = bool(noconsole_str)
+# bool('0') is True: parse the flag, or the console build comes out windowless too.
+noconsole = noconsole_str.strip().lower() in {'1', 'true', 'yes', 'on'}
 repo = os.getenv('DECKY_REPO', 'SteamDeckHomebrew/decky-loader')
 branch = os.getenv('DECKY_BRANCH', 'main')
 pr = os.getenv('DECKY_PR', None)

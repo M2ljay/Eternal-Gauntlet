@@ -20,6 +20,10 @@ if TYPE_CHECKING:
 
 logger = getLogger("Updater")
 
+def noconsole_build() -> bool:
+    """Whether this is the Windows no-console build. The build writes "0" or "1", and bool("0") is True."""
+    return getenv("DECKY_NOCONSOLE", "0").strip().lower() in {"1", "true", "yes", "on"}
+
 class RemoteVerAsset(TypedDict):
     name: str
     size: int
@@ -163,7 +167,7 @@ class Updater:
             binary_name += "-win"
             if ON_ARM64:
                 binary_name += "-arm64"
-            if bool(getenv("DECKY_NOCONSOLE", "0")):
+            if noconsole_build():
                 binary_name += "-noconsole"
             if with_extension:
                 binary_name += ".exe"
