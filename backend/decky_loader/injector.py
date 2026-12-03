@@ -2,7 +2,7 @@
 
 from asyncio import sleep, wait_for
 from logging import getLogger
-from typing import Any, AsyncGenerator, Callable, List, Set, TypedDict, Dict
+from typing import Any, AsyncGenerator, Callable, List, Set, TypedDict, Dict, cast
 
 from aiohttp import ClientSession, ClientTimeout
 from aiohttp.client_exceptions import ClientConnectorError, ClientOSError
@@ -61,7 +61,7 @@ class Tab:
                             if len(self._pending_messages) >= MAX_PENDING_MESSAGES:
                                 logger.warning(f"The Tab {self.title} sent too many unread debugger events; dropping the connection.")
                                 break
-                            self._pending_messages.append(data)
+                            self._pending_messages.append(cast(Dict[str, Any], data))
                         continue
                     # Each listener gets (message, whether it was the only listener).
                     sole = len(self.queues) == 1
@@ -98,7 +98,7 @@ class Tab:
         if sole and isinstance(data, dict) and "method" in data:
             if len(self._pending_messages) >= MAX_PENDING_MESSAGES:
                 raise ConnectionError("Too many pending debugger events")
-            self._pending_messages.append(data)
+            self._pending_messages.append(cast(Dict[str, Any], data))
 
     async def _send_devtools_cmd(self, dc: Dict[str, Any], receive: bool = True):
         if self.websocket:
