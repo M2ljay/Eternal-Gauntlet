@@ -20,7 +20,7 @@ from hashlib import sha256
 from io import BytesIO
 from logging import getLogger
 from os import path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Set, cast
 from zipfile import BadZipFile, ZipFile
 
 logger = getLogger("EternalInstall")
@@ -58,7 +58,7 @@ def rmtree(target: str) -> None:
 
 
 def _top_folder(names: List[str]) -> str:
-    tops = set()
+    tops: Set[str] = set()
     for raw in names:
         name = raw.replace("\\", "/")
         if name.startswith("/") or (len(name) > 1 and name[1] == ":"):
@@ -83,13 +83,14 @@ def read_plugin_json(plugin_dir: str) -> Dict[str, Any]:
     file = path.join(plugin_dir, "plugin.json")
     try:
         with open(file, "r", encoding="utf-8") as f:
-            data = json.load(f)
+            loaded: Any = json.load(f)
     except FileNotFoundError:
         raise InstallError("plugin.json is missing")
     except (ValueError, UnicodeDecodeError) as e:
         raise InstallError(f"plugin.json is not valid JSON: {e}")
-    if not isinstance(data, dict):
+    if not isinstance(loaded, dict):
         raise InstallError("plugin.json is not a JSON object")
+    data = cast(Dict[str, Any], loaded)
     if not isinstance(data.get("name"), str) or not data["name"].strip():
         raise InstallError("plugin.json has no name")
     if not isinstance(data.get("author"), str):
@@ -153,8 +154,8 @@ def stage(zip_data: BytesIO, expected_hash: str, plugin_path: str) -> StagedPlug
 def _is_other_plugin(folder_path: str, name: str) -> bool:
     try:
         with open(path.join(folder_path, "plugin.json"), "r", encoding="utf-8") as f:
-            other = json.load(f)
-        return isinstance(other, dict) and other.get("name") not in (None, name)
+            other: Any = json.load(f)
+        return isinstance(other, dict) and cast(Dict[str, Any], other).get("name") not in (None, name)
     except Exception:
         return False
 
@@ -169,7 +170,7 @@ def commit(staged: StagedPlugin, plugin_path: str, previous_folder: str | None) 
     moved: List[str] = []
     try:
         os.makedirs(old_root, exist_ok=True)
-        aside = []
+        aside: List[str] = []
         if previous_folder:
             aside.append(previous_folder)
         if staged.folder != previous_folder and path.lexists(target):
