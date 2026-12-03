@@ -1,10 +1,15 @@
 name: Eternal-Gauntlet Windows build
 
 # Builds PluginLoader-win.exe and PluginLoader-win-noconsole.exe for the branch it is run on
-# (eternal/v3 or eternal/main) and uploads them as artifacts. Manual only:
+# (eternal/v3 or eternal/main) and uploads them as artifacts. Runs on every push to the two
+# Gauntlet lines, and on demand:
 #   gh workflow run eternal-build-windows.yml --ref eternal/v3 -R M2ljay/Eternal-Gauntlet
+# (GitHub only dispatches workflows whose file is on the default branch; until the fork's default
+# branch is eternal/main, use the push trigger or the Actions tab of a branch that has this file.)
 
 on:
+  push:
+    branches: [eternal/v3, eternal/main]
   workflow_dispatch:
     inputs:
       version:
@@ -42,7 +47,7 @@ jobs:
 
     - name: Version
       run: |
-        version='${{ inputs.version }}'
+        version='${{ inputs.version || '' }}'
         if [ -z "$version" ]; then
           base=$(git describe --tags --abbrev=0 --match 'v[0-9]*')
           version="${base#v}+eternal.${{ github.run_number }}"
@@ -87,7 +92,7 @@ jobs:
         poetry dynamic-versioning
         DECKY_REPO="${{ github.repository }}" DECKY_BRANCH="${{ github.ref_name }}" \
           DECKY_NOCONSOLE=${{ matrix.noconsole && '1' || '0' }} \
-          DECKY_CORE_MANAGED=${{ inputs.core_managed && '1' || '0' }} \
+          DECKY_CORE_MANAGED=${{ inputs.core_managed == false && '0' || '1' }} \
           pyinstaller pyinstaller.spec
         mkdir -p ../out
         cp dist/PluginLoader.exe "../out/$ASSET.exe"
@@ -95,7 +100,7 @@ jobs:
 
     - name: Check the executable (subsystem, baked switches)
       run: |
-        python - "out/$ASSET.exe" "${{ matrix.noconsole }}" "${{ inputs.core_managed && '1' || '0' }}" <<'PY'
+        python - "out/$ASSET.exe" "${{ matrix.noconsole }}" "${{ inputs.core_managed == false && '0' || '1' }}" <<'PY'
         import marshal, os, sys, pefile
         from PyInstaller.archive.readers import CArchiveReader
         exe, noconsole, core_managed = sys.argv[1], sys.argv[2] == "true", sys.argv[3]
