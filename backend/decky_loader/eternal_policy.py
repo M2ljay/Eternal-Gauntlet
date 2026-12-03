@@ -10,6 +10,7 @@ so a source checkout without any of these set behaves like upstream Decky.
 | Core is the updater   | DECKY_CORE_MANAGED       | eternal.coreManagesUpdates    | off     |
 | Store catalogue URL   | DECKY_STORE_URL          | eternal.storeUrl              | none: upstream's store select |
 | Hide the store        | DECKY_HIDE_STORE         | eternal.hideStore             | off     |
+| Quiet developer UI    | DECKY_QUIET_DEVELOPER    | eternal.quietDeveloper        | off     |
 """
 from __future__ import annotations
 
@@ -90,6 +91,11 @@ def hide_store(settings: SettingsReader | None) -> bool:
     return flag(settings, "DECKY_HIDE_STORE", "eternal.hideStore")
 
 
+def quiet_developer(settings: SettingsReader | None) -> bool:
+    """Hide developer mode, test branches/stores and console toggles from Decky's settings page."""
+    return flag(settings, "DECKY_QUIET_DEVELOPER", "eternal.quietDeveloper")
+
+
 class CoreManagedError(RuntimeError):
     pass
 
@@ -105,6 +111,7 @@ def get_policy(settings: SettingsReader | None) -> Dict[str, Any]:
         "coreManagesUpdates": core_manages_updates(settings),
         "storeUrl": store_url(settings),
         "hideStore": hide_store(settings),
+        "quietDeveloper": quiet_developer(settings),
     }
 
 

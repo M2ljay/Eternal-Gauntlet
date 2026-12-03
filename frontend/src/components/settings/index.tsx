@@ -3,6 +3,7 @@ import { lazy } from 'react';
 import { useTranslation } from 'react-i18next';
 import { FaCode, FaFlask, FaPlug } from 'react-icons/fa';
 
+import { useEternalPolicy } from '../../eternal';
 import { useSetting } from '../../utils/hooks/useSetting';
 import DeckyIcon from '../DeckyIcon';
 import WithSuspense from '../WithSuspense';
@@ -15,6 +16,9 @@ const TestingMenu = lazy(() => import('./pages/testing'));
 export default function SettingsPage() {
   const [isDeveloper, setIsDeveloper] = useSetting<boolean>('developer.enabled', false);
   const { t } = useTranslation();
+  // Eternal-Gauntlet: Core's Control Center owns plugin management; quietDeveloper hides the developer surfaces.
+  const { quietDeveloper } = useEternalPolicy();
+  const showDeveloper = isDeveloper && !quietDeveloper;
 
   const pages = [
     {
@@ -25,7 +29,7 @@ export default function SettingsPage() {
     },
     {
       title: t('SettingsIndex.plugins_title'),
-      content: <PluginList isDeveloper={isDeveloper} />,
+      content: <PluginList isDeveloper={showDeveloper} />,
       route: '/decky/settings/plugins',
       icon: <FaPlug />,
     },
@@ -38,7 +42,7 @@ export default function SettingsPage() {
       ),
       route: '/decky/settings/developer',
       icon: <FaCode />,
-      visible: isDeveloper,
+      visible: showDeveloper,
     },
     {
       title: t('SettingsIndex.testing_title'),
@@ -49,7 +53,7 @@ export default function SettingsPage() {
       ),
       route: '/decky/settings/testing',
       icon: <FaFlask />,
-      visible: isDeveloper,
+      visible: showDeveloper,
     },
   ];
 
