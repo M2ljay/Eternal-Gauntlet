@@ -1,5 +1,6 @@
 import { compare, validate } from 'compare-versions';
 
+import { getEternalPolicy } from './eternal';
 import { DisabledPlugin, InstallType, Plugin, installPlugin, installPlugins } from './plugin';
 import { getSetting, setSetting } from './utils/settings';
 
@@ -58,9 +59,15 @@ export async function getStore(): Promise<Store> {
   return await getSetting<Store>('store', Store.Default);
 }
 
+// Upstream's store; Core pins its own catalogue through eternal.storeUrl / DECKY_STORE_URL.
+export const UPSTREAM_STORE_URL = 'https://plugins.deckbrew.xyz/plugins';
+
 export async function getStoreBaseURL(): Promise<string> {
+  // Eternal-Gauntlet: a catalogue URL pinned by Core replaces the store select.
+  const pinnedURL = (await getEternalPolicy()).storeUrl;
+  if (pinnedURL) return pinnedURL;
   let store = await getSetting<Store | null>('store', null);
-  let customURL = await getSetting<string>('store-url', 'https://plugins.deckbrew.xyz/plugins');
+  let customURL = await getSetting<string>('store-url', UPSTREAM_STORE_URL);
   let storeURL;
   if (store === null) {
     console.log('Could not get store, using Default.');
@@ -69,7 +76,7 @@ export async function getStoreBaseURL(): Promise<string> {
   }
   switch (+store) {
     case Store.Default:
-      storeURL = 'https://plugins.deckbrew.xyz/plugins';
+      storeURL = UPSTREAM_STORE_URL;
       break;
     case Store.Testing:
       storeURL = 'https://testing.deckbrew.xyz/plugins';
@@ -79,7 +86,7 @@ export async function getStoreBaseURL(): Promise<string> {
       break;
     default:
       console.error('Somehow you ended up without a standard URL, using the default URL.');
-      storeURL = 'https://plugins.deckbrew.xyz/plugins';
+      storeURL = UPSTREAM_STORE_URL;
       break;
   }
   return storeURL;

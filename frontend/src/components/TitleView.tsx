@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { BsGearFill } from 'react-icons/bs';
 import { FaArrowLeft, FaStore } from 'react-icons/fa';
 
+import { useEternalPolicy } from '../eternal';
 import { useDeckyState } from './DeckyState';
 
 const titleStyles: CSSProperties = {
@@ -15,6 +16,7 @@ const titleStyles: CSSProperties = {
 
 const TitleView: FC = () => {
   const { activePlugin, closeActivePlugin } = useDeckyState();
+  const { hideStore } = useEternalPolicy();
   const { t } = useTranslation();
 
   const onSettingsClick = () => {
@@ -31,13 +33,15 @@ const TitleView: FC = () => {
     return (
       <Focusable style={titleStyles} className={staticClasses.Title}>
         <div style={{ marginRight: 'auto', flex: 0.9 }}>Decky</div>
-        <DialogButton
-          style={{ height: '28px', width: '40px', minWidth: 0, padding: '10px 12px' }}
-          onClick={onStoreClick}
-          onOKActionDescription={t('TitleView.decky_store_desc')}
-        >
-          <FaStore style={{ marginTop: '-4px', display: 'block' }} />
-        </DialogButton>
+        {!hideStore && (
+          <DialogButton
+            style={{ height: '28px', width: '40px', minWidth: 0, padding: '10px 12px' }}
+            onClick={onStoreClick}
+            onOKActionDescription={t('TitleView.decky_store_desc')}
+          >
+            <FaStore style={{ marginTop: '-4px', display: 'block' }} />
+          </DialogButton>
+        )}
         <DialogButton
           style={{ height: '28px', width: '40px', minWidth: 0, padding: '10px 12px' }}
           onClick={onSettingsClick}

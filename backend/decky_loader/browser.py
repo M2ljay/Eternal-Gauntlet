@@ -23,6 +23,7 @@ from .loader import Loader, Plugins
 from .helpers import get_ssl_context, download_remote_binary_to_path, get_loader_version
 from .enums import UserType
 from .settings import SettingsManager
+from . import eternal_policy
 
 logger = getLogger("Browser")
 
@@ -220,6 +221,7 @@ class PluginBrowser:
                 case 1: storeUrl = "https://testing.deckbrew.xyz/plugins" # testing
                 case 2: storeUrl = self.settings.getSetting("store-url", "https://plugins.deckbrew.xyz/plugins")  # custom
                 case _: storeUrl = "https://plugins.deckbrew.xyz/plugins"
+            storeUrl = eternal_policy.store_url(self.settings) or storeUrl
             logger.info(f"Incrementing installs for {name} from URL {storeUrl} (version {version})")
             async with ClientSession() as client:
                 res = await client.post(storeUrl+f"/{name}/versions/{version}/increment?isUpdate={isInstalled}", headers={
