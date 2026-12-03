@@ -42,3 +42,18 @@ export function useEternalPolicy(): EternalPolicy {
   }, []);
   return policy;
 }
+
+// Failure report for Core Health (backend/decky_loader/eternal_failures.py). Fire and forget.
+const reportFrontendFailureCall = DeckyBackend.callable<[plugin: string, error: string], void>(
+  'eternal/report_frontend_failure',
+);
+const reportFrontendLoadedCall = DeckyBackend.callable<[plugin: string], void>('eternal/report_frontend_loaded');
+
+export function reportFrontendFailure(plugin: string, error: unknown) {
+  const text = error instanceof Error ? `${error.name}: ${error.message}\n${error.stack ?? ''}` : String(error);
+  reportFrontendFailureCall(plugin, text).catch((e) => console.error('Eternal: could not report a failure', e));
+}
+
+export function reportFrontendLoaded(plugin: string) {
+  reportFrontendLoadedCall(plugin).catch((e) => console.error('Eternal: could not clear a failure', e));
+}

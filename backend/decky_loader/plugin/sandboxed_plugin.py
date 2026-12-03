@@ -14,6 +14,7 @@ from ..localplatform.localsocket import LocalSocket
 from ..localplatform.localplatform import setgid, setuid, get_username, get_home_path, ON_LINUX
 from ..enums import UserType
 from .. import helpers
+from .. import eternal_failures
 from .. import settings # pyright: ignore [reportUnusedImport]
 
 from typing import List, TypeVar, Any
@@ -131,8 +132,10 @@ class SandboxedPlugin:
                 else:
                     get_event_loop().create_task(self.Plugin._main(self.Plugin))
             get_event_loop().create_task(socket.setup_server(self.on_new_message))
+            eternal_failures.clear(self.name, "start")
         except:
             self.log.error(f"Failed to start {self.get_display_name()}!\n{format_exc()}")
+            eternal_failures.record(self.name, "start", format_exc(), folder=self.plugin_directory)
             sys.exit(0)
         try:
             get_event_loop().run_forever()

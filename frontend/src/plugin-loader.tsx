@@ -29,6 +29,7 @@ import PluginView from './components/PluginView';
 import { QuickAccessVisibleStateProvider, useQuickAccessVisible } from './components/QuickAccessVisibleState';
 import WithSuspense from './components/WithSuspense';
 import ErrorBoundaryHook from './errorboundary-hook';
+import { reportFrontendFailure, reportFrontendLoaded } from './eternal';
 import { FrozenPluginService } from './frozen-plugins-service';
 import { HiddenPluginsService } from './hidden-plugins-service';
 import RouterHook from './hooks/router';
@@ -580,7 +581,9 @@ class PluginLoader extends Logger {
         default:
           throw new Error(`${getPluginDisplayName(name, version)} has no defined loadType.`);
       }
+      reportFrontendLoaded(name);
     } catch (e) {
+      reportFrontendFailure(name, e);
       if (e === timeoutException) throw timeoutException;
 
       this.error(`Error loading plugin ${getPluginDisplayName(name, version)}`, e);
