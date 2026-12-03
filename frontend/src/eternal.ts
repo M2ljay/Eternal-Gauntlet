@@ -6,12 +6,14 @@ export interface EternalPolicy {
   coreManagesUpdates: boolean;
   storeUrl: string | null;
   hideStore: boolean;
+  quietDeveloper: boolean;
 }
 
 export const defaultEternalPolicy: EternalPolicy = {
   coreManagesUpdates: false,
   storeUrl: null,
   hideStore: false,
+  quietDeveloper: false,
 };
 
 const fetchEternalPolicy = DeckyBackend.callable<[], Partial<EternalPolicy>>('eternal/get_policy');

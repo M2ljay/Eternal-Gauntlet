@@ -31,8 +31,8 @@ export default function GeneralSettings({
       )}
       <DialogControlsSection>
         <DialogControlsSectionHeader>{t('SettingsGeneralIndex.beta.header')}</DialogControlsSectionHeader>
-        {!versionInfo?.coreManaged && <BranchSelect />}
-        {!eternalPolicy.storeUrl && !eternalPolicy.hideStore && <StoreSelect />}
+        {!versionInfo?.coreManaged && !eternalPolicy.quietDeveloper && <BranchSelect />}
+        {!eternalPolicy.storeUrl && !eternalPolicy.hideStore && !eternalPolicy.quietDeveloper && <StoreSelect />}
       </DialogControlsSection>
       <DialogControlsSection>
         <DialogControlsSectionHeader>{t('SettingsGeneralIndex.notifications.header')}</DialogControlsSectionHeader>
@@ -40,14 +40,16 @@ export default function GeneralSettings({
       </DialogControlsSection>
       <DialogControlsSection>
         <DialogControlsSectionHeader>{t('SettingsGeneralIndex.other.header')}</DialogControlsSectionHeader>
-        <Field label={t('SettingsGeneralIndex.developer_mode.label')}>
-          <Toggle
-            value={isDeveloper}
-            onChange={(toggleValue) => {
-              setIsDeveloper(toggleValue);
-            }}
-          />
-        </Field>
+        {!eternalPolicy.quietDeveloper && (
+          <Field label={t('SettingsGeneralIndex.developer_mode.label')}>
+            <Toggle
+              value={isDeveloper}
+              onChange={(toggleValue) => {
+                setIsDeveloper(toggleValue);
+              }}
+            />
+          </Field>
+        )}
         <Field label={t('SettingsGeneralIndex.sort_plugins.label')}>
           <Toggle
             value={sortPlugins}
