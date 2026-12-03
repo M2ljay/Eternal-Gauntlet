@@ -1,0 +1,132 @@
+name: Eternal-Gauntlet Windows build
+
+# Builds PluginLoader-win.exe and PluginLoader-win-noconsole.exe for the branch it is run on
+# (eternal/v3 or eternal/main) and uploads them as artifacts. Manual only:
+#   gh workflow run eternal-build-windows.yml --ref eternal/v3 -R M2ljay/Eternal-Gauntlet
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to stamp (PEP 440, e.g. 3.3.1+eternal.1). Empty = <latest upstream tag>+eternal.<run number>
+        type: string
+        default: ''
+      core_managed:
+        description: Bake DECKY_CORE_MANAGED=1 (Core is the only updater)
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.noconsole && 'PluginLoader-win-noconsole' || 'PluginLoader-win' }}
+    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        noconsole: [false, true]
+    defaults:
+      run:
+        shell: bash
+    env:
+      HUSKY: '0'
+      ASSET: ${{ matrix.noconsole && 'PluginLoader-win-noconsole' || 'PluginLoader-win' }}
+
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v7
+      with:
+        fetch-depth: 0
+
+    - name: Version
+      run: |
+        version='${{ inputs.version }}'
+        if [ -z "$version" ]; then
+          base=$(git describe --tags --abbrev=0 --match 'v[0-9]*')
+          version="${base#v}+eternal.${{ github.run_number }}"
+        fi
+        echo "POETRY_DYNAMIC_VERSIONING_BYPASS=$version" >> "$GITHUB_ENV"
+        echo "Version: $version"
+
+    - name: Set up NodeJS 26
+      uses: actions/setup-node@v7
+      with:
+        node-version: 26
+
+    - name: Set up Python 3.14.8
+      uses: actions/setup-python@v7
+      with:
+        python-version: "3.14.8"
+
+    - name: Install Poetry
+      uses: snok/install-poetry@v1
+      with:
+        virtualenvs-create: false
+
+    - name: Install Python dependencies
+      working-directory: ./backend
+      run: |
+        poetry self add "poetry-dynamic-versioning[plugin]"
+        poetry install --no-interaction
+
+    - name: Install JS dependencies
+      working-directory: ./frontend
+      run: |
+        npm i -g pnpm
+        pnpm i --frozen-lockfile
+
+    - name: Build JS frontend
+      working-directory: ./frontend
+      run: pnpm run build
+
+    - name: Build Python backend
+      working-directory: ./backend
+      run: |
+        poetry dynamic-versioning
+        DECKY_REPO="${{ github.repository }}" DECKY_BRANCH="${{ github.ref_name }}" \
+          DECKY_NOCONSOLE=${{ matrix.noconsole && '1' || '0' }} \
+          DECKY_CORE_MANAGED=${{ inputs.core_managed && '1' || '0' }} \
+          pyinstaller pyinstaller.spec
+        mkdir -p ../out
+        cp dist/PluginLoader.exe "../out/$ASSET.exe"
+        cd ../out && sha256sum "$ASSET.exe" > "$ASSET.exe.sha256" && cat "$ASSET.exe.sha256"
+
+    - name: Check the executable (subsystem, baked switches)
+      run: |
+        python - "out/$ASSET.exe" "${{ matrix.noconsole }}" "${{ inputs.core_managed && '1' || '0' }}" <<'PY'
+        import marshal, os, sys, pefile
+        from PyInstaller.archive.readers import CArchiveReader
+        exe, noconsole, core_managed = sys.argv[1], sys.argv[2] == "true", sys.argv[3]
+        subsystem = pefile.PE(exe, fast_load=True).OPTIONAL_HEADER.Subsystem
+        assert subsystem == (2 if noconsole else 3), f"subsystem {subsystem}, noconsole={noconsole}"
+        archive = CArchiveReader(exe)
+        hook = next(n for n in archive.toc if n.endswith("build_config"))
+        data = archive.extract(hook)
+        try:
+            code = marshal.loads(data)
+        except Exception:
+            code = compile(data, "build_config", "exec")
+        for name in ("DECKY_CORE_MANAGED", "DECKY_NOCONSOLE"):
+            os.environ.pop(name, None)
+        exec(code, {"__name__": "build_config"})  # only sets os.environ
+        assert os.environ["DECKY_CORE_MANAGED"] == core_managed, os.environ["DECKY_CORE_MANAGED"]
+        assert os.environ["DECKY_NOCONSOLE"] == ("1" if noconsole else "0"), os.environ["DECKY_NOCONSOLE"]
+        print("OK", exe, "subsystem", subsystem, "DECKY_CORE_MANAGED", core_managed)
+        PY
+
+    - name: Upload artifact
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ env.ASSET }}
+        path: |
+          out/${{ env.ASSET }}.exe
+          out/${{ env.ASSET }}.exe.sha256
+        if-no-files-found: error
+
+    - name: Fork tests on Windows
+      if: ${{ !matrix.noconsole }}
+      env:
+        PYTHONPATH: backend
+      run: python -X utf8 -m unittest discover -s tests -p "test_*.py" -v
