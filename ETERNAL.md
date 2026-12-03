@@ -1,74 +1,180 @@
 # Eternal-Gauntlet
 
 A fork of [SteamDeckHomebrew/decky-loader](https://github.com/SteamDeckHomebrew/decky-loader) for Eternal Core (the
-Windows couch-gaming app forked from Playhub). It follows upstream's 4.x line, so Core keeps working on the Steam
-client that loads its UI as ES modules. GPLv2, like upstream; every upstream credit and the LICENSE stay as they are.
+Windows couch-gaming app forked from Playhub). GPLv2, like upstream; every upstream credit and the LICENSE stay as they
+are. The reconnect patch is by Andrea Sgarro (LoZazaMastro), see PLAYHUB-RECONNECT.md.
 
 ## Branches
 
 | Branch | Base | Carries |
 | --- | --- | --- |
-| `eternal/main` | upstream `main` (4.x; `v4.0.0-pre1` = `24082fe` + `a1bb3f7`) | everything below |
+| `eternal/main` | upstream `main` (4.x; `v4.0.0-pre1` = `24082fe` + `a1bb3f7`) | everything below; for the ES-module Steam client |
+| `eternal/v3` | `eternal/base` (upstream `v3.3.1`) | everything below; for today's webpack Steam client |
 | `eternal/base` | upstream `v3.3.1` (`ffd103b`) | the Playhub reconnect patch only (`fd244da`), as shipped in Playhub's assets |
 
 `eternal/base` is frozen history: it documents the private `3.3.1+playhub.reconnect.1` build. It carries a
-double-encoded `Valve™` context name (`Valveâ„¢`, see PLAYHUB-RECONNECT.md); do not merge it into `eternal/main`.
+double-encoded `Valve™` context name (`Valveâ„¢`, see PLAYHUB-RECONNECT.md); `eternal/v3` fixes it. Do not merge
+`eternal/v3` into `eternal/main` or the other way round: the same layers are applied to both (cherry-picked, or
+re-done by intent where upstream differs).
 
-## What `eternal/main` carries
+## Which line Core bundles
 
-| Layer | Files | Commit subject prefix | Status |
-| --- | --- | --- | --- |
-| Reconnect | `backend/decky_loader/injector.py`, `main.py` (reinjector), `instrumentation.py` (`release_tab`); `tests/test_reinjector_recovery.py`, `tests/test_injector_reconnect.py`; `PLAYHUB-RECONNECT.md` | `Reconnect:` | done |
-| Windows fixes | `backend/pyinstaller.spec`, `backend/decky_loader/updater.py` (`DECKY_NOCONSOLE`); `tests/test_windows_noconsole.py` | `Windows:` | started |
-| Branding | PE version resource, product name | `Branding:` | not yet (see below) |
-| Store | Core's plugin store / catalogue integration | `Store:` | not yet |
-| Core abilities | loader-side hooks Core's plugin needs | `Core:` | not yet |
-| Fork notes | `ETERNAL.md` | `Docs:` | this file |
+Core bundles Gauntlet builds, not upstream's, and needs both lines while Steam moves to ES modules:
+
+- Decky 3 (`eternal/v3`) finds Steam's internals through webpack (`window.webpackChunksteamui`). It cannot run on the
+  ES-module client.
+- Decky 4 (`eternal/main`) looks only at `script[type=module]` from `steamloopback.host`. It cannot run on the webpack
+  client.
+
+So Core picks by the Steam client, not by user choice: if the installed client's Big Picture UI is loaded as ES
+modules (`<Steam>/steamui/index.html` has `<script type="module" ...>` entries; today the beta and the Steam Frame),
+install the 4.x build; otherwise the 3.x build. Re-check on every Steam client update (the beta flips it) and swap
+the bundled `PluginLoader*.exe` with Decky stopped. Core's compatibility rule reads the major version
+(`DeckySteamPairing`): 3 for webpack, 4 for ES modules. The `index.html` marker is how the two clients differ by
+upstream's code; confirm it on a real client before relying on it alone (fallback: try the matching major and
+watch for Decky's QAM tab).
+
+## Layers (both lines)
+
+| Layer | Files | Commit subject prefix | `eternal/main` | `eternal/v3` |
+| --- | --- | --- | --- | --- |
+| Reconnect | `injector.py`, `main.py` (reinjector), 4.x: `instrumentation.py`; `tests/test_reinjector_recovery.py`, 4.x: `tests/test_injector_reconnect.py`, 3.x: `tests/test_shared_context_names.py`; `PLAYHUB-RECONNECT.md` | `Reconnect:` | done (port) | done (original + `Valve™` fix) |
+| Windows fixes | `pyinstaller.spec`, `updater.py` (`DECKY_NOCONSOLE`), `localplatformwin.py` (user name); `tests/test_windows_noconsole.py`, `tests/test_windows_login.py` | `Windows:` | done | done |
+| Core is the only updater | `eternal_policy.py`, `updater.py`, `pyinstaller.spec`; frontend `updater.ts`, settings general page, `plugin-loader.tsx`; `tests/test_eternal_core_updater.py` | `Core:` | done | done |
+| Store | `eternal_policy.py`, `browser.py` (one line); frontend `eternal.ts`, `store.tsx`, `TitleView.tsx`; `tests/test_eternal_store.py` | `Store:` | done | done |
+| Failure report | `eternal_failures.py`, hooks in `loader.py`, `plugin/sandboxed_plugin.py`, `plugin-loader.tsx`; `tests/test_eternal_failures.py` | `Core:` | done | done |
+| Transactional installs | `eternal_install.py`, `browser.py` (`_install`, `uninstall_plugin`); `tests/test_eternal_install.py` | `Core:` | done | done |
+| Quiet developer surfaces | `eternal_policy.py`; frontend settings pages; `tests/test_eternal_quiet_developer.py` | `Core:` | done | done |
+| Windows CI | `.github/workflows/eternal-build-windows.yml` | `CI:` | done | done |
+| Branding | PE version resource, product name | `Branding:` | not yet | not yet (`playhub-version.txt` from `eternal/base` still pins 3.3.1) |
+| Fork notes | `ETERNAL.md`, `CHANGELOG-ETERNAL.md` | `Docs:` | this file | this file |
+
+## Policy switches
+
+Read by `backend/decky_loader/eternal_policy.py`, in this order: the environment variable, then the setting in
+`<homebrew>/settings/loader.json`, then the default. Every default is upstream behaviour. The frontend reads them
+through the WebSocket route `eternal/get_policy` (`frontend/src/eternal.ts`).
+
+| Switch | Environment | Setting | Default | Effect |
+| --- | --- | --- | --- | --- |
+| Core is the only updater | `DECKY_CORE_MANAGED` | `eternal.coreManagesUpdates` | off (on in builds from `eternal-build-windows.yml`) | no update check or notice; `updater/do_update` and `updater/download_testing_version` raise `CoreManagedError`; `get_testing_versions` answers `[]`; the Updates section and the update-channel select are hidden |
+| Store catalogue | `DECKY_STORE_URL` | `eternal.storeUrl` | none (upstream's store select, `https://plugins.deckbrew.xyz/plugins`) | the store, plugin update checks and the install counter use this URL; the store select is hidden |
+| Hide the store | `DECKY_HIDE_STORE` | `eternal.hideStore` | off | hides the QAM store button and the store select |
+| Quiet developer surfaces | `DECKY_QUIET_DEVELOPER` | `eternal.quietDeveloper` | off | hides the developer-mode toggle, the Developer and Testing pages, the update-channel and store selects, and developer actions in the plugin list (hiding only) |
+
+Flags accept `1/0`, `true/false`, `yes/no`, `on/off`; settings must be JSON booleans. The store URL must be http(s)
+with no query or fragment. `pyinstaller.spec` bakes `DECKY_CORE_MANAGED` from the build environment with
+`os.environ.setdefault`, so a value Core sets when it starts Decky still wins.
+
+## Failure report (`gauntlet-failures.json`)
+
+`<homebrew>/settings/gauntlet-failures.json` (on Windows `%USERPROFILE%\homebrew\settings\`, or
+`PRIVILEGED_PATH\settings\`) holds the plugin failures that are still current, for Core Health. Written by
+`eternal_failures.py`; also readable over WebSocket as `eternal/get_failures`. Absent file = no failures recorded.
+
+```json
+{
+  "format": 1,
+  "updated": "2026-12-03T17:52:24Z",
+  "failures": [
+    {
+      "plugin": "Awesome Mix",
+      "folder": "Awesome Mix",
+      "stage": "start",
+      "error": "Traceback (most recent call last): ...",
+      "time": "2026-12-03T17:52:24Z",
+      "count": 2,
+      "loader": "v3.3.1"
+    }
+  ]
+}
+```
+
+- `plugin`: the plugin name from `plugin.json`, or the folder name when the name is unknown (`scan`, and a `load`
+  that failed before `plugin.json` was read). `folder`: the folder under `plugins/`, or `null` (install failures
+  before extraction).
+- `stage`: `scan` (a folder in `plugins/` without `plugin.json`: never loaded, often a leftover of a failed install),
+  `load` (the loader could not read or start the plugin), `start` (the plugin's backend process failed to import or
+  start `main.py`), `frontend` (the plugin's JS bundle failed to import), `install`, `uninstall`.
+- `error`: one line (`Type: message`) or a traceback, at most 4,000 characters (the end is kept). `time`: UTC,
+  ISO 8601, last failure. `count`: failures of this plugin at this stage since the entry was created. `loader`:
+  the Decky version that wrote it.
+- A repeat failure replaces its entry (count + 1); a later success of the same plugin and stage removes it; an
+  uninstall removes all of the plugin's entries; a `scan` entry goes when the folder goes. At most 50 entries, oldest
+  dropped. Newest last.
+- Written with an atomic replace (temporary file + rename, retried while a reader holds the file on Windows).
+  The loader and each plugin's backend process write it; on a simultaneous write the last writer wins. Read it with
+  sharing (do not lock it), and treat an unreadable file as "no data" and retry later.
+
+## Transactional installs
+
+`eternal_install.py`. A plugin ZIP is hash-checked, extracted into `<homebrew>/plugins.gauntlet-staging/<id>/new/`
+(next to `plugins/`, never inside it), and validated: exactly one top folder, no absolute or `..` paths, at most
+4 GiB unpacked, a parseable `plugin.json` with `name`, `author` and `flags` whose name matches the request (dev
+installs take the name from it). Remote binaries are downloaded into the staged folder. Only then is the running
+version stopped and moved to `<id>/old/`, and the new folder renamed into `plugins/`; if that fails the old version
+is moved back and restarted. Uninstall moves the folder out of `plugins/` in one rename before deleting it, so a
+file in use on Windows leaves it whole. At startup `recover()` restores any version an interrupted swap left in
+staging, then deletes staging (never the only copy of a plugin).
+
+Differences from upstream: an update stops the old version (`stop()`) instead of uninstalling it, so its
+`_uninstall` hook does not run and its hidden/frozen/disabled/order settings are kept; `loader/plugin_download_finish`
+is always sent; an unreachable install counter does not fail the install.
+
+## Building on Windows (CI)
+
+`.github/workflows/eternal-build-windows.yml`, manual only:
+
+```text
+gh workflow run eternal-build-windows.yml --ref eternal/v3 -R M2ljay/Eternal-Gauntlet
+gh workflow run eternal-build-windows.yml --ref eternal/main -R M2ljay/Eternal-Gauntlet
+```
+
+It builds `PluginLoader-win.exe` and `PluginLoader-win-noconsole.exe` (artifacts of the same names, each with a
+`.sha256`), version `<latest upstream tag>+eternal.<run number>` unless the `version` input is set (Decky shows
+`v3.3.1` / `v4.0.0-pre1`: the local part is dropped, the major is kept), with `DECKY_CORE_MANAGED=1` baked unless
+`core_managed` is false. It checks the PE subsystem (console 3, no-console 2) and the baked switches, then runs the
+fork tests on Windows. Upstream's workflows are unchanged and still run on push.
 
 ## Merging upstream (the layering rule)
 
 1. Every Eternal change is its own commit, with one of the prefixes above, touching as few upstream files as
    possible. New behaviour goes in new files when it can (a new module, a new test file), and an upstream file gets
    the smallest hook that calls into it.
-2. Never rebase published history. Merge an upstream tag or `main` into `eternal/main`:
-   `git fetch origin && git merge --no-ff origin/main` (or a tag such as `v4.0.0`).
-3. On a conflict, re-apply the layer's **intent** (written down in its doc: PLAYHUB-RECONNECT.md for reconnect), not
-   its old text. The 3.3.1 to 4.x port of the reconnect patch is the worked example: upstream rewrote the message
-   reader, so the patch was re-done on the new design.
-4. After every merge run all fork tests (they need only Python 3.10+ and aiohttp):
+2. Never rebase published history. Merge an upstream tag or `main` into `eternal/main`
+   (`git fetch origin && git merge --no-ff origin/main`), and an upstream 3.x tag, if one comes, into `eternal/v3`.
+3. On a conflict, re-apply the layer's **intent** (written down here and in PLAYHUB-RECONNECT.md), not its old text.
+   The 3.3.1 to 4.x port of the reconnect patch is the worked example.
+4. After every merge run all fork tests on the branch (they need Python 3.10+, aiohttp and watchdog;
+   `tests/eternal_stubs.py` stubs `setproctitle` if it is missing):
 
    ```text
    PYTHONPATH=backend python3 -X utf8 -m unittest discover -s tests -p "test_*.py"
    ```
 
-   `test_packaged_reconnect.py` exists only on `eternal/base` (frozen-build checks); it is not part of this run.
+   `test_packaged_reconnect.py` exists only on `eternal/base` and `eternal/v3` (frozen-build checks); without
+   PyInstaller and a build tree under `DECKY_TEST_BUILD_ROOT` it is skipped.
 5. Keep the version scheme upstream's. A fork build is `<upstream version>+eternal.<n>` (for example
    `4.0.0+eternal.1`); Core's compatibility rule reads the major version (`DeckySteamPairing`), so the suffix must
    never change it.
 
-## Windows support in upstream 4.x
+## Windows support (both lines)
 
-Upstream still builds Windows: `.github/workflows/build-win-x86_64.yml` and `build-win-arm64.yml` call `build.yml`
-(Python 3.14.8, Node 26, PyInstaller) twice, with `noconsole` false and true, and `release.yml` publishes
-`PluginLoader-win.exe`, `PluginLoader-win-noconsole.exe` and the arm64 pair. Gaps found by reading the code:
-
-- **Console flag (fixed here):** `pyinstaller.spec` and `updater.py` used `bool(os.getenv("DECKY_NOCONSOLE", "0"))`,
-  and `bool("0")` is `True`. So the "console" build is windowless too, and the updater looks for the `-noconsole`
-  asset from either build.
-- **No self-update on Windows:** `Updater.isSupported = ON_LINUX`. Core installs and updates Decky itself
-  (`DeckyInstallerService`), so this is fine for Core, but it means the loader's own updater UI is inert there.
+- **Console flag (fixed):** `pyinstaller.spec` and `updater.py` used `bool(os.getenv("DECKY_NOCONSOLE", "0"))`, and
+  `bool("0")` is `True`: the "console" build came out windowless and the updater asked for the `-noconsole` asset.
+- **`os.getlogin()` (fixed):** it fails without a console session (a scheduled task, a service, a windowless parent).
+  `get_username`, `get_effective_username` and `get_unprivileged_user` fall back to `getpass.getuser()`, then
+  `%USERNAME%`.
+- **Deleting plugins (fixed):** read-only files no longer stop a delete; uninstall no longer half-deletes a folder
+  with a file in use; `file:///C:/...` artifacts work.
+- **No self-update on Windows:** `Updater.isSupported = ON_LINUX` upstream. Core installs and updates Decky
+  (`DeckyInstallerService`), and Gauntlet builds say so (`DECKY_CORE_MANAGED`).
 - **Stubbed platform layer:** `localplatformwin.py` stubs `restart_webhelper`, services, chown/chmod.
-  `inject_javascript`'s "already loaded, restart the webhelper" branch is Linux-only, so on Windows a stale injection
-  is simply re-injected. `service_restart("plugin_loader")` exits with code 42 and relies on the caller to restart the
-  process (Core's agent does).
-- **`os.getlogin()`** (`get_username`, `get_unprivileged_user`) fails without a console session (for example when run
-  as a scheduled task or service). Core starts Decky in the user session, so this has not bitten; it is a known trap.
-- **Release job names are swapped** in `release.yml` (`build_win_x86_64` runs the arm64 workflow and the other way
-  round). Both run, so the artifacts are right; only the names mislead.
-- **Unverified here:** whether the `v4.0.0-pre1` GitHub release actually carries Windows assets (no GitHub API access
-  from the session that wrote this). Check the release page before Core bundles a 4.x build.
-- **Branding/provenance:** `eternal/base`'s `playhub-version.txt` (PE version resource) pins `3.3.1` and is not
-  carried. A 4.x equivalent should be generated from the dynamic version at build time, not hard-coded. Not done.
+  `service_restart("plugin_loader")` exits with code 42 and relies on the caller to restart the process (Core's agent
+  does).
+- **Release job names are swapped** in upstream's `release.yml` (`build_win_x86_64` runs the arm64 workflow and the
+  other way round). Both run, so the artifacts are right; Gauntlet builds use `eternal-build-windows.yml` instead.
+- **Unverified here:** whether upstream's `v4.0.0-pre1` release carries Windows assets. Gauntlet builds its own.
 
 ## Decky 4 for plugins: what changed (read from upstream's code)
 
