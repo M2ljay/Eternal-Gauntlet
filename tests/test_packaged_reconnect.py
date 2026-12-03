@@ -1,10 +1,17 @@
 import asyncio, json, logging, marshal, os, pathlib, sys, types, unittest
 from unittest.mock import AsyncMock
-import pefile
+try:
+    import pefile
+    from PyInstaller.archive.readers import CArchiveReader
+except ImportError:
+    # Frozen-build checks need a Windows build tree; plain test discovery skips them.
+    if __name__ != '__main__': raise unittest.SkipTest('pefile/PyInstaller not installed')
+    raise
 from aiohttp import web, client_exceptions
-from PyInstaller.archive.readers import CArchiveReader
 
 ROOT=pathlib.Path(os.environ.get('DECKY_TEST_BUILD_ROOT',pathlib.Path(__file__).resolve().parent))
+if __name__ != '__main__' and not (ROOT/'out'/'console'/'PluginLoader.exe').exists():
+    raise unittest.SkipTest('no frozen build under DECKY_TEST_BUILD_ROOT')
 
 def recursive(code,name):
     if code.co_name==name:return code
