@@ -10,8 +10,6 @@ from hashlib import sha256
 from io import BytesIO
 from logging import getLogger
 from os import R_OK, W_OK, path, listdir, access, mkdir
-from re import sub
-from shutil import rmtree
 from time import time
 from zipfile import ZipFile
 from enum import IntEnum
@@ -23,7 +21,7 @@ from .loader import Loader, Plugins
 from .helpers import get_ssl_context, download_remote_binary_to_path, get_loader_version
 from .enums import UserType
 from .settings import SettingsManager
-from . import eternal_policy
+from . import eternal_policy, eternal_install, eternal_failures
 
 logger = getLogger("Browser")
 
@@ -55,6 +53,8 @@ class PluginBrowser:
         self.loader = loader
         self.settings = settings
         self.install_requests: Dict[str, PluginInstallContext | List[PluginInstallContext]] = {}
+        # Eternal-Gauntlet: finish or roll back installs a previous run left in the staging folder.
+        eternal_install.recover(plugin_path)
 
     def _unzip_to_plugin_dir(self, zip: BytesIO, name: str, hash: str):
         zip_hash = sha256(zip.getbuffer()).hexdigest()
@@ -161,17 +161,32 @@ class PluginBrowser:
                 logger.debug(f"Plugin {plugin_display} was removed from the dictionary")
                 self.cleanup_plugin_settings(name)
             logger.debug("removing files %s" % str(name))
-            rmtree(plugin_dir)
+            eternal_install.remove_plugin_dir(plugin_dir, self.plugin_path)
+            eternal_failures.forget(name)
         except FileNotFoundError:
             logger.warning(f"Plugin {name} not installed, skipping uninstallation")
         except Exception as e:
             logger.error(f"Plugin {name} in {plugin_dir} was not uninstalled")
             logger.error(f"Error at {str(e)}", exc_info=e)
+            eternal_failures.record(name, "uninstall", e, folder=plugin_folder)
         finally:
             if self.loader.watcher:
                 self.loader.watcher.disabled = False
 
     async def _install(self, artifact: str, name: str, version: str, hash: str):
+        # Eternal-Gauntlet: the install is transactional (eternal_install.py), a failure is reported
+        # to gauntlet-failures.json, and the file watcher and the progress dialog are always released.
+        try:
+            await self._install_transaction(artifact, name, version, hash)
+        except Exception as e:
+            logger.error(f"Installing {name} (version {version}) failed: {e}", exc_info=not isinstance(e, eternal_install.InstallError))
+            eternal_failures.record(name, "install", e)
+        finally:
+            if self.loader.watcher:
+                self.loader.watcher.disabled = False
+            await self.loader.ws.emit("loader/plugin_download_finish", name)
+
+    async def _install_transaction(self, artifact: str, name: str, version: str, hash: str):
         await self.loader.ws.emit("loader/plugin_download_start", name)
         await self.loader.ws.emit("loader/plugin_download_info", 5, "Store.download_progress_info.start")
         # Will be set later in code
@@ -196,7 +211,8 @@ class PluginBrowser:
         if artifact.startswith("file://"):
             logger.info(f"Installing {name} from local ZIP file (Version: {version})")
             await self.loader.ws.emit("loader/plugin_download_info", 10, "Store.download_progress_info.open_zip")
-            res_zip = BytesIO(open(artifact[7:], "rb").read())
+            with open(eternal_install.local_artifact_path(artifact), "rb") as local_zip:
+                res_zip = BytesIO(local_zip.read())
         else:
             logger.info(f"Installing {name} from URL (Version: {version})")
             await self.loader.ws.emit("loader/plugin_download_info", 10, "Store.download_progress_info.download_zip")
@@ -223,90 +239,68 @@ class PluginBrowser:
                 case _: storeUrl = "https://plugins.deckbrew.xyz/plugins"
             storeUrl = eternal_policy.store_url(self.settings) or storeUrl
             logger.info(f"Incrementing installs for {name} from URL {storeUrl} (version {version})")
-            async with ClientSession() as client:
-                res = await client.post(storeUrl+f"/{name}/versions/{version}/increment?isUpdate={isInstalled}", headers={
-                    "X-Decky-Version": get_loader_version()
-                }, ssl=get_ssl_context())
-                if res.status != 200:
-                    logger.error(f"Server did not accept install count increment request. code: {res.status}")
+            try:
+                async with ClientSession() as client:
+                    res = await client.post(storeUrl+f"/{name}/versions/{version}/increment?isUpdate={isInstalled}", headers={
+                        "X-Decky-Version": get_loader_version()
+                    }, ssl=get_ssl_context())
+                    if res.status != 200:
+                        logger.error(f"Server did not accept install count increment request. code: {res.status}")
+            except Exception as e:
+                # Eternal-Gauntlet: an unreachable counter must not fail the install.
+                logger.error(f"Install count increment failed: {e}")
 
         await self.loader.ws.emit("loader/plugin_download_info", 75, "Store.download_progress_info.parse_zip")
-        if res_zip and version == "dev":
-            with ZipFile(res_zip) as plugin_zip:
-                plugin_json_list = [file for file in plugin_zip.namelist() if file.endswith("/plugin.json") and file.count("/") == 1]
-
-                if len(plugin_json_list) == 0:
-                    logger.fatal("No plugin.json found in plugin ZIP")
-                    return
-
-                elif len(plugin_json_list) > 1:
-                    logger.fatal("Multiple plugin.json found in plugin ZIP")
-                    return
-
-                else:
-                    plugin_json_file = plugin_json_list[0]
-                    name = sub(r"/.+$", "", plugin_json_file)
-                    try:
-                        with plugin_zip.open(plugin_json_file) as f:
-                            plugin_json_data = json.loads(f.read().decode('utf-8'))
-                            plugin_name_from_plugin_json = plugin_json_data.get('name')
-                            if plugin_name_from_plugin_json and plugin_name_from_plugin_json.strip():
-                                logger.info(f"Extracted plugin name from {plugin_json_file}: {plugin_name_from_plugin_json}")
-                                name = plugin_name_from_plugin_json
-                            else:
-                                logger.warning(f"Nonexistent or invalid 'name' key value in {plugin_json_file}. Falling back to extracting from path.")
-                    except Exception as e:
-                        logger.error(f"Failed to read or parse {plugin_json_file}: {str(e)}. Falling back to extracting from path.")
-
-        # Check to make sure we got the file
         if res_zip is None:
-            logger.fatal(f"Could not fetch {artifact}")
-            return
+            raise eternal_install.InstallError(f"Could not fetch {artifact}")
 
-        # If plugin is installed, uninstall it
+        # Extract into the staging folder and validate; plugins/ is not touched yet.
+        staged = eternal_install.stage(res_zip, hash, self.plugin_path)
+        try:
+            if version == "dev":
+                name = staged.name
+                logger.info(f"Extracted plugin name from plugin.json: {name}")
+            elif staged.name != name:
+                raise eternal_install.InstallError(f"plugin.json names the plugin {staged.name!r}, expected {name!r}")
+            previous_folder = self.find_plugin_folder(name)
+            isInstalled = previous_folder is not None
+            await self.loader.ws.emit("loader/plugin_download_info", 80, "Store.download_progress_info.download_remote")
+            if not await self._download_remote_binaries_for_plugin_with_name(staged.staged_dir):
+                raise eternal_install.InstallError("Could not download remote binaries")
+            if not self.set_plugin_dir_permissions(staged.staged_dir):
+                raise eternal_install.InstallError("Could not set the plugin folder's permissions")
+        except BaseException:
+            staged.discard()
+            raise
+
+        # Stop the running version. Upstream uninstalled it here, which also ran its _uninstall and
+        # cleared its hidden/frozen/disabled/order settings; an update keeps them.
         if isInstalled:
-            await self.loader.ws.emit("loader/plugin_download_info", 80, "Store.download_progress_info.uninstalling_previous")
-            try:
-                logger.debug("Uninstalling existing plugin...")
-                await self.uninstall_plugin(name)
-            except:
-                logger.error(f"Plugin {name} could not be uninstalled.")
-
+            await self.loader.ws.emit("loader/plugin_download_info", 85, "Store.download_progress_info.uninstalling_previous")
+        if name in self.plugins:
+            await self.loader.ws.emit("loader/unload_plugin", name)
+            await self.plugins[name].stop()
+            self.plugins.pop(name, None)
 
         await self.loader.ws.emit("loader/plugin_download_info", 90, "Store.download_progress_info.installing_plugin")
-        # Install the plugin
-        logger.debug("Unzipping...")
-        ret = self._unzip_to_plugin_dir(res_zip, name, hash)
-        if ret:
-            plugin_folder = self.find_plugin_folder(name)
-            assert plugin_folder is not None
-            plugin_dir = path.join(self.plugin_path, plugin_folder)
-            await self.loader.ws.emit("loader/plugin_download_info", 95, "Store.download_progress_info.download_remote")
-            ret = await self._download_remote_binaries_for_plugin_with_name(plugin_dir)
-            chown_ret = self.set_plugin_dir_permissions(plugin_dir)
-            if ret:
-                logger.info(f"Installed {name} (Version: {version})")
-                if name in self.loader.plugins:
-                    await self.loader.plugins[name].stop()
-                    self.loader.plugins.pop(name, None)
-                await sleep(1)
-                if not isInstalled:
-                    current_plugin_order = self.settings.getSetting("pluginOrder")
-                    current_plugin_order.append(name)
-                    self.settings.setSetting("pluginOrder", current_plugin_order)
-                    logger.debug("Plugin %s was added to the pluginOrder setting", name)
-                await self.loader.import_plugin(path.join(plugin_dir, "main.py"), plugin_folder)
-            elif not chown_ret:
-                logger.error("Could not chown plugin")
-                return
-            else:
-                logger.error("Could not download remote binaries")
-                return
-        else:
-            logger.fatal(f"SHA-256 Mismatch!!!! {name} (Version: {version})")
-        if self.loader.watcher:
-            self.loader.watcher.disabled = False
-        await self.loader.ws.emit("loader/plugin_download_finish", name)
+        try:
+            plugin_folder = eternal_install.commit(staged, self.plugin_path, previous_folder)
+        except eternal_install.InstallError:
+            if previous_folder and path.isdir(path.join(self.plugin_path, previous_folder)):
+                logger.info(f"Restarting the previous version of {name}")
+                await self.loader.import_plugin(path.join(self.plugin_path, previous_folder, "main.py"), previous_folder)
+            raise
+        plugin_dir = path.join(self.plugin_path, plugin_folder)
+        logger.info(f"Installed {name} (Version: {version})")
+        await sleep(1)
+        if not isInstalled:
+            current_plugin_order = self.settings.getSetting("pluginOrder", [])
+            if name not in current_plugin_order:
+                current_plugin_order.append(name)
+                self.settings.setSetting("pluginOrder", current_plugin_order)
+                logger.debug("Plugin %s was added to the pluginOrder setting", name)
+        await self.loader.import_plugin(path.join(plugin_dir, "main.py"), plugin_folder)
+        eternal_failures.clear(name, "install")
 
     async def request_plugin_install(self, artifact: str, name: str, version: str, hash: str, install_type: PluginInstallType):
         request_id = str(time())

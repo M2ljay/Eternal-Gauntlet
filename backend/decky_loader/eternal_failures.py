@@ -119,6 +119,18 @@ def clear(plugin: str, stage: str, file: Optional[str] = None) -> None:
         logger.error(f"Could not clear the {stage} failure of {plugin}: {e}")
 
 
+def forget(plugin: str, file: Optional[str] = None) -> None:
+    """Remove every entry of `plugin` (it was uninstalled). Never raises."""
+    try:
+        file = file or default_path()
+        failures = read(file)["failures"]
+        kept = [e for e in failures if e.get("plugin") != plugin]
+        if len(kept) != len(failures):
+            _write(file, kept)
+    except Exception as e:
+        logger.error(f"Could not forget the failures of {plugin}: {e}")
+
+
 def keep_only(stage: str, plugins: set[str], file: Optional[str] = None) -> None:
     """Drop the entries of `stage` whose plugin is not in `plugins` (a rescan's current set). Never raises."""
     try:
