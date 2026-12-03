@@ -8,17 +8,24 @@ so a source checkout without any of these set behaves like upstream Decky.
 | Switch                | Environment variable     | Setting                       | Default |
 | --------------------- | ------------------------ | ----------------------------- | ------- |
 | Core is the updater   | DECKY_CORE_MANAGED       | eternal.coreManagesUpdates    | off     |
+| Store catalogue URL   | DECKY_STORE_URL          | eternal.storeUrl              | none: upstream's store select |
+| Hide the store        | DECKY_HIDE_STORE         | eternal.hideStore             | off     |
 """
 from __future__ import annotations
 
 from logging import getLogger
 from os import getenv
 from typing import TYPE_CHECKING, Any, Dict, Protocol
+from urllib.parse import urlsplit
 
 if TYPE_CHECKING:
     from .main import PluginManager
 
 logger = getLogger("Eternal")
+
+# Upstream's store (frontend/src/store.tsx keeps the same literal). Core's catalogue replaces it
+# through DECKY_STORE_URL / eternal.storeUrl; nothing else in the code needs to change.
+UPSTREAM_STORE_URL = "https://plugins.deckbrew.xyz/plugins"
 
 _TRUE = {"1", "true", "yes", "on"}
 _FALSE = {"0", "false", "no", "off"}
@@ -57,6 +64,32 @@ def core_manages_updates(settings: SettingsReader | None) -> bool:
     return flag(settings, "DECKY_CORE_MANAGED", "eternal.coreManagesUpdates")
 
 
+def _valid_store_url(value: Any) -> str | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    url = value.strip().rstrip("/")
+    parts = urlsplit(url)
+    if parts.scheme not in ("https", "http") or not parts.netloc or parts.query or parts.fragment:
+        logger.warning(f"Ignoring store URL {value!r}: expected an http(s) URL without query or fragment")
+        return None
+    return url
+
+
+def store_url(settings: SettingsReader | None) -> str | None:
+    """The catalogue URL Core pins, or None to keep upstream's store select (default/testing/custom)."""
+    from_env = _valid_store_url(getenv("DECKY_STORE_URL"))
+    if from_env:
+        return from_env
+    if settings is not None:
+        return _valid_store_url(settings.getSetting("eternal.storeUrl", None))
+    return None
+
+
+def hide_store(settings: SettingsReader | None) -> bool:
+    """Hide the store entry (the QAM store button and the store select in settings)."""
+    return flag(settings, "DECKY_HIDE_STORE", "eternal.hideStore")
+
+
 class CoreManagedError(RuntimeError):
     pass
 
@@ -70,6 +103,8 @@ def refuse_if_core_managed(settings: SettingsReader | None, action: str) -> None
 def get_policy(settings: SettingsReader | None) -> Dict[str, Any]:
     return {
         "coreManagesUpdates": core_manages_updates(settings),
+        "storeUrl": store_url(settings),
+        "hideStore": hide_store(settings),
     }
 
 

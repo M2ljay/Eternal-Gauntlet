@@ -1,6 +1,7 @@
 import { DialogBody, DialogControlsSection, DialogControlsSectionHeader, Field, Toggle } from '@decky/ui';
 import { useTranslation } from 'react-i18next';
 
+import { useEternalPolicy } from '../../../../eternal';
 import { useSetting } from '../../../../utils/hooks/useSetting';
 import { useDeckyState } from '../../../DeckyState';
 import BranchSelect from './BranchSelect';
@@ -18,6 +19,7 @@ export default function GeneralSettings({
   const { versionInfo, sortPlugins, setSortPlugins } = useDeckyState();
   const [_, setSortPluginsSetting] = useSetting<boolean>('sortPlugins', false);
   const { t } = useTranslation();
+  const eternalPolicy = useEternalPolicy();
 
   return (
     <DialogBody>
@@ -30,7 +32,7 @@ export default function GeneralSettings({
       <DialogControlsSection>
         <DialogControlsSectionHeader>{t('SettingsGeneralIndex.beta.header')}</DialogControlsSectionHeader>
         {!versionInfo?.coreManaged && <BranchSelect />}
-        <StoreSelect />
+        {!eternalPolicy.storeUrl && !eternalPolicy.hideStore && <StoreSelect />}
       </DialogControlsSection>
       <DialogControlsSection>
         <DialogControlsSectionHeader>{t('SettingsGeneralIndex.notifications.header')}</DialogControlsSectionHeader>
