@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from logging import getLogger
 from os import getpid, path, remove, replace, makedirs
 from time import sleep
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, cast
 
 logger = getLogger("EternalFailures")
 
@@ -48,8 +48,10 @@ def read(file: Optional[str] = None) -> Dict[str, Any]:
     try:
         with open(file, "r", encoding="utf-8") as f:
             data = json.load(f)
-        if isinstance(data, dict) and isinstance(data.get("failures"), list):
-            return data
+        if isinstance(data, dict):
+            report = cast(Dict[str, Any], data)
+            if isinstance(report.get("failures"), list):
+                return report
     except FileNotFoundError:
         pass
     except Exception as e:
