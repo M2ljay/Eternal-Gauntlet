@@ -1,6 +1,6 @@
 # Injector code from https://github.com/SteamDeckHomebrew/steamdeck-ui-inject. More info on how it works there.
 
-from asyncio import sleep
+from asyncio import sleep, wait_for
 from logging import getLogger
 from typing import Any, AsyncGenerator, Callable, List, Set, TypedDict, Dict
 
@@ -11,6 +11,7 @@ from asyncio.exceptions import TimeoutError
 import uuid
 
 BASE_ADDRESS = "http://localhost:8080"
+MAX_PENDING_MESSAGES = 256
 
 logger = getLogger("Injector")
 
@@ -30,6 +31,10 @@ class Tab:
         self.ws_url: str = res["webSocketDebuggerUrl"]
         self.queues: Set[Queue[Any]] = set()
         self.reader = None
+        # CDP events that arrived while nobody else was listening (before the
+        # reinjector's event loop subscribes, or while a command waited for its
+        # acknowledgement). Bounded: excessive input invalidates this tab.
+        self._pending_messages: List[Dict[str, Any]] = []
 
         self.websocket = None
         self.client = None
@@ -49,37 +54,81 @@ class Tab:
             try:
                 async for message in self.websocket:
                     data = message.json()
+                    if not self.queues:
+                        # Nobody is subscribed yet: keep CDP events for the next
+                        # listener instead of dropping startup Page/Runtime events.
+                        if isinstance(data, dict) and "method" in data:
+                            if len(self._pending_messages) >= MAX_PENDING_MESSAGES:
+                                logger.warning(f"The Tab {self.title} sent too many unread debugger events; dropping the connection.")
+                                break
+                            self._pending_messages.append(data)
+                        continue
+                    # Each listener gets (message, whether it was the only listener).
+                    sole = len(self.queues) == 1
                     for q in self.queues:
-                        q.put_nowait(data)
+                        q.put_nowait((data, sole))
                 logger.warning(f"The Tab {self.title} socket has been disconnected while listening for messages.")
             finally:
                 for q in self.queues:
                     q.put_nowait(None)
                 await self.close_websocket()
 
-    async def listen_for_message(self) -> AsyncGenerator[Any]:
-        if self.websocket:
-            if not self.reader or self.reader.done():
-                self.reader = create_task(self.message_reader())
+    def _subscribe(self) -> Queue[Any]:
+        if not self.reader or self.reader.done():
+            self.reader = create_task(self.message_reader())
+        q: Queue[Any] = Queue()
+        self.queues.add(q)
+        return q
 
-            q: Queue[Any] = Queue()
-            self.queues.add(q)
+    async def listen_for_message(self, include_pending: bool = True) -> AsyncGenerator[Any]:
+        if self.websocket:
+            q = self._subscribe()
             try:
-                while (data := await q.get()) is not None:
-                    yield data
+                if include_pending:
+                    while self._pending_messages:
+                        yield self._pending_messages.pop(0)
+                while (item := await q.get()) is not None:
+                    yield item[0]
             finally:
                 self.queues.discard(q)
-            
+
+    def _keep_unseen_event(self, data: Any, sole: bool):
+        # An event only this listener received would be lost when it stops
+        # listening; keep it for the event consumer.
+        if sole and isinstance(data, dict) and "method" in data:
+            if len(self._pending_messages) >= MAX_PENDING_MESSAGES:
+                raise ConnectionError("Too many pending debugger events")
+            self._pending_messages.append(data)
+
     async def _send_devtools_cmd(self, dc: Dict[str, Any], receive: bool = True):
         if self.websocket:
             self.cmd_id += 1
             dc["id"] = self.cmd_id
-            await self.websocket.send_json(dc)
-            if receive:
-                async for msg in self.listen_for_message():
+            if not receive:
+                await self.websocket.send_json(dc)
+                return None
+            # Subscribe before sending: the shared reader may otherwise deliver
+            # the acknowledgement before this command is listening for it.
+            q = self._subscribe()
+            try:
+                await self.websocket.send_json(dc)
+                while (item := await q.get()) is not None:
+                    msg, sole = item
                     if "id" in msg and msg["id"] == dc["id"]:
                         return msg
-            return None
+                    # CDP events may precede the command acknowledgement.
+                    self._keep_unseen_event(msg, sole)
+                return None
+            finally:
+                self.queues.discard(q)
+                # Events the reader queued behind the acknowledgement.
+                while not q.empty():
+                    item = q.get_nowait()
+                    if item is not None:
+                        try:
+                            self._keep_unseen_event(*item)
+                        except ConnectionError:
+                            break
         raise RuntimeError("Websocket not opened")
 
     async def evaluate_js(self, js: str, run_async: bool | None = False, manage_socket: bool | None = True, get_result: bool = True):
@@ -128,9 +177,13 @@ class Tab:
         """
         Enables page domain notifications.
         """
-        await self._send_devtools_cmd({
+        # A target can vanish after the write succeeds. Only the exact CDP
+        # command acknowledgement confirms this lifecycle boundary.
+        response = await wait_for(self._send_devtools_cmd({
             "method": "Page.enable",
-        }, False)
+        }, True), 3)
+        if not isinstance(response, dict) or "error" in response or "result" not in response:
+            raise ConnectionError("Page.enable was not acknowledged by the target")
 
     async def disable(self):
         """
@@ -440,32 +493,27 @@ class Tab:
 
 
 async def get_tabs() -> List[Tab]:
-    res = {}
-
-    na = False
+    unavailable = False
+    delay = 0.1
     while True:
         try:
             async with ClientSession() as web:
-                res = await web.get(f"{BASE_ADDRESS}/json", timeout=ClientTimeout(total=3))
+                async with web.get(f"{BASE_ADDRESS}/json", timeout=ClientTimeout(total=3),
+                                   allow_redirects=False) as response:
+                    if response.status != 200:
+                        raise RuntimeError(f"/json did not return 200: {response.status}")
+                    targets = await response.json()
+            return [Tab(target) for target in targets]
         except ClientConnectorError:
-            if not na:
+            if not unavailable:
                 logger.debug("Steam isn't available yet. Wait for a moment...")
-                na = True
-            await sleep(5)
+                unavailable = True
         except ClientOSError:
-            logger.warning(f"The request to {BASE_ADDRESS}/json was reset")
-            await sleep(1)
+            logger.debug("Steam debugger connection was reset; retrying")
         except TimeoutError:
-            logger.warning(f"The request to {BASE_ADDRESS}/json timed out")
-            await sleep(1)
-        else:
-            break
-
-    if res.status == 200:
-        r = await res.json()
-        return [Tab(i) for i in r]
-    else:
-        raise Exception(f"/json did not return 200. {await res.text()}")
+            logger.debug("Steam debugger timed out; retrying")
+        await sleep(delay)
+        delay = min(2.0, delay * 2)
 
 
 async def get_tab(tab_name: str) -> Tab:

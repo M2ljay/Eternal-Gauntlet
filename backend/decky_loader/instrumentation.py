@@ -17,6 +17,11 @@ class Instrumentation:
     def set_tab(self, tab: Tab):
         self.tab = tab
 
+    def release_tab(self, tab: Tab):
+        # The reinjector drops a tab it no longer owns; a newer tab stays.
+        if self.tab is tab:
+            self.tab = None
+
     async def get_module_scope(self, object_key: int):
         assert self.tab is not None
         await self.tab.get_module_scope(object_key)
