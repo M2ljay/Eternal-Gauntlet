@@ -21,13 +21,15 @@ export default function GeneralSettings({
 
   return (
     <DialogBody>
-      <DialogControlsSection>
-        <DialogControlsSectionHeader>{t('SettingsGeneralIndex.updates.header')}</DialogControlsSectionHeader>
-        <UpdaterSettings />
-      </DialogControlsSection>
+      {!versionInfo?.coreManaged && (
+        <DialogControlsSection>
+          <DialogControlsSectionHeader>{t('SettingsGeneralIndex.updates.header')}</DialogControlsSectionHeader>
+          <UpdaterSettings />
+        </DialogControlsSection>
+      )}
       <DialogControlsSection>
         <DialogControlsSectionHeader>{t('SettingsGeneralIndex.beta.header')}</DialogControlsSectionHeader>
-        <BranchSelect />
+        {!versionInfo?.coreManaged && <BranchSelect />}
         <StoreSelect />
       </DialogControlsSection>
       <DialogControlsSection>

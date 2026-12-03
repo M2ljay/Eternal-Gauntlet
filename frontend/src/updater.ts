@@ -25,6 +25,8 @@ export interface VerInfo {
   all: RemoteVerInfo[] | null;
   updatable: boolean;
   supported: boolean;
+  // Eternal-Gauntlet: Core installs and updates Decky; hide the loader's own updater.
+  coreManaged?: boolean;
 }
 
 export const doUpdate = DeckyBackend.callable('updater/do_update');

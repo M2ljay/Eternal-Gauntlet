@@ -14,6 +14,7 @@ from aiohttp import ClientSession
 
 from . import helpers
 from .settings import SettingsManager
+from .eternal_policy import core_manages_updates, refuse_if_core_managed
 if TYPE_CHECKING:
     from .main import PluginManager
 
@@ -64,7 +65,10 @@ class Updater:
             context.ws.add_route("updater/do_update", self.do_update)
             context.ws.add_route("updater/get_testing_versions", self.get_testing_versions)
             context.ws.add_route("updater/download_testing_version", self.download_testing_version)
-            context.loop.create_task(self.version_reloader())
+            if core_manages_updates(self.settings):
+                logger.info("Core manages Decky updates: the loader's own update check is off")
+            else:
+                context.loop.create_task(self.version_reloader())
 
     def get_branch(self, manager: SettingsManager):
         ver = manager.getSetting("branch", -1)
@@ -107,10 +111,14 @@ class Updater:
             "remote": self.remoteVer,
             "all": self.allRemoteVers,
             "updatable": self.localVer != "unknown" and self.localVer != "dev",
-            "supported": self.isSupported
+            "supported": self.isSupported and not core_manages_updates(self.settings),
+            "coreManaged": core_manages_updates(self.settings),
         }
 
     async def check_for_updates(self):
+        if core_manages_updates(self.settings):
+            # No network request and no loader/notify_updates: Core is the only updater.
+            return await self.get_version_info()
         logger.debug("checking for updates")
         selectedBranch = self.get_branch(self.context.settings)
         async with ClientSession() as web:
@@ -234,6 +242,7 @@ class Updater:
         await self.do_restart()
 
     async def do_update(self):
+        refuse_if_core_managed(self.settings, "Decky self-update")
         logger.debug("Starting update.")
         try:
             assert self.remoteVer
@@ -296,6 +305,8 @@ class Updater:
 
     async def get_testing_versions(self) -> List[TestingVersion]:
         result: List[TestingVersion] = []
+        if core_manages_updates(self.settings):
+            return result
         async with ClientSession() as web:
             async with web.request("GET", f"https://api.github.com/repos/{self.repo}/pulls", 
                     headers={'X-GitHub-Api-Version': '2022-11-28'}, params={'state':'open'}, ssl=helpers.get_ssl_context()) as res:
@@ -310,6 +321,7 @@ class Updater:
         return result
 
     async def download_testing_version(self, pr_id: int, sha_id: str):
+        refuse_if_core_managed(self.settings, "Installing a Decky test build")
         down_id = ''
         #Get all the associated workflow run for the given sha_id code hash
         async with ClientSession() as web:

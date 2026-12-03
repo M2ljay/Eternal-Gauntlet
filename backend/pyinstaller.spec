@@ -9,6 +9,8 @@ noconsole = noconsole_str.strip().lower() in {'1', 'true', 'yes', 'on'}
 repo = os.getenv('DECKY_REPO', 'SteamDeckHomebrew/decky-loader')
 branch = os.getenv('DECKY_BRANCH', 'main')
 pr = os.getenv('DECKY_PR', None)
+# Eternal-Gauntlet: Core-managed builds bake DECKY_CORE_MANAGED=1 (setdefault: a value set at launch wins).
+core_managed = os.getenv('DECKY_CORE_MANAGED', '0')
 with open('build_config.py', 'w') as f:
     f.write(f"""
 import os
@@ -22,6 +24,9 @@ if {repr(pr)} != '':
 
 # Windows-specific
 os.environ['DECKY_NOCONSOLE'] = {repr(noconsole_str)}
+
+# Eternal-Gauntlet
+os.environ.setdefault('DECKY_CORE_MANAGED', {repr(core_managed)})
 """)
 
 name = "PluginLoader"
