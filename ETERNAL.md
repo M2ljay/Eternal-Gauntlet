@@ -1,4 +1,4 @@
-# Eternal-Decky
+# Eternal-Gauntlet
 
 A fork of [SteamDeckHomebrew/decky-loader](https://github.com/SteamDeckHomebrew/decky-loader) for Eternal Core (the
 Windows couch-gaming app forked from Playhub). It follows upstream's 4.x line, so Core keeps working on the Steam

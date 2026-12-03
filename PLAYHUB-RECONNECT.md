@@ -1,7 +1,7 @@
 # Reconnect patch (Playhub, by LoZazaMastro), on Decky 4.x
 
 Origin: Andrea Sgarro (LoZazaMastro) wrote this patch for Decky Loader v3.3.1 (private build
-`3.3.1+playhub.reconnect.1`, shipped unused in Playhub's assets). Eternal-Decky carries it on two branches:
+`3.3.1+playhub.reconnect.1`, shipped unused in Playhub's assets). Eternal-Gauntlet carries it on two branches:
 
 - `eternal/base`: v3.3.1 + the original patch (commit `fd244da`).
 - `eternal/main`: upstream `main` (4.x line, `v4.0.0-pre1` and later) + this patch re-applied by intent. The 4.x
@@ -59,6 +59,6 @@ PYTHONPATH=backend python3 -X utf8 -m unittest discover -s tests -p test_injecto
   shared-context names. Upstream 4.x without the patch fails 13 of the 17 tests in the two files.
 
 `tests/test_packaged_reconnect.py` (on `eternal/base`) checks the frozen PyInstaller executables. It is not carried
-yet: it pins `python314.dll` and the 3.x internals. Port it when Eternal-Decky builds its own Windows binaries.
+yet: it pins `python314.dll` and the 3.x internals. Port it when Eternal-Gauntlet builds its own Windows binaries.
 
 None of this has run against live Steam.
