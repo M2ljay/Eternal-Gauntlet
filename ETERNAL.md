@@ -123,12 +123,15 @@ is always sent; an unreachable install counter does not fail the install.
 
 ## Building on Windows (CI)
 
-`.github/workflows/eternal-build-windows.yml`, manual only:
+`.github/workflows/eternal-build-windows.yml` runs on every push to `eternal/v3` and `eternal/main`, and on demand:
 
 ```text
 gh workflow run eternal-build-windows.yml --ref eternal/v3 -R M2ljay/Eternal-Gauntlet
 gh workflow run eternal-build-windows.yml --ref eternal/main -R M2ljay/Eternal-Gauntlet
 ```
+
+GitHub dispatches only workflows whose file is on the repository's default branch; the fork's default branch is
+`main` (the upstream mirror), so on-demand runs need the default branch set to `eternal/main` first.
 
 It builds `PluginLoader-win.exe` and `PluginLoader-win-noconsole.exe` (artifacts of the same names, each with a
 `.sha256`), version `<latest upstream tag>+eternal.<run number>` unless the `version` input is set (Decky shows
