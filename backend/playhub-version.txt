@@ -1,0 +1,10 @@
+VSVersionInfo(
+ ffi=FixedFileInfo(filevers=(3,3,1,1), prodvers=(3,3,1,1), mask=0x3f, flags=0, OS=0x40004, fileType=0x1, subtype=0, date=(0,0)),
+ kids=[StringFileInfo([StringTable('040904B0',[
+  StringStruct('CompanyName','Decky contributors; compatibility changes by LoZazaMastro'),
+  StringStruct('FileDescription','Decky Loader - Playhub reconnect compatibility build'),
+  StringStruct('FileVersion','3.3.1.1'),
+  StringStruct('ProductName','Decky Loader for Playhub'),
+  StringStruct('ProductVersion','3.3.1+playhub.reconnect.1'),
+  StringStruct('LegalCopyright','Decky contributors. GPLv2; Playhub compatibility changes by LoZazaMastro.')
+ ])]),VarFileInfo([VarStruct('Translation',[1033,1200])])])

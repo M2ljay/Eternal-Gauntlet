@@ -1,6 +1,6 @@
 # Injector code from https://github.com/SteamDeckHomebrew/steamdeck-ui-inject. More info on how it works there.
 
-from asyncio import sleep
+from asyncio import sleep, wait_for
 from logging import getLogger
 from typing import Any, Callable, List, TypedDict, Dict
 
@@ -30,6 +30,7 @@ class Tab:
 
         self.websocket = None
         self.client = None
+        self._pending_messages: List[Dict[str, Any]] = []
 
     async def open_websocket(self):
         self.client = ClientSession()
@@ -41,8 +42,11 @@ class Tab:
         if self.client:
             await self.client.close()
 
-    async def listen_for_message(self):
+    async def listen_for_message(self, include_pending: bool = True):
         if self.websocket:
+            if include_pending:
+                while self._pending_messages:
+                    yield self._pending_messages.pop(0)
             async for message in self.websocket:
                 data = message.json()
                 yield data
@@ -55,9 +59,15 @@ class Tab:
             dc["id"] = self.cmd_id
             await self.websocket.send_json(dc)
             if receive:
-                async for msg in self.listen_for_message():
+                async for msg in self.listen_for_message(False):
                     if "id" in msg and msg["id"] == dc["id"]:
                         return msg
+                    # CDP events may precede the command acknowledgement. Keep
+                    # them for the event consumer rather than dropping startup
+                    # Page/Runtime events. Excessive input invalidates this tab.
+                    if len(self._pending_messages) >= 256:
+                        raise ConnectionError("Too many pending debugger events")
+                    self._pending_messages.append(msg)
             return None
         raise RuntimeError("Websocket not opened")
 
@@ -107,9 +117,13 @@ class Tab:
         """
         Enables page domain notifications.
         """
-        await self._send_devtools_cmd({
+        # A target can vanish after the write succeeds. Only the exact CDP
+        # command acknowledgement confirms this lifecycle boundary.
+        response = await wait_for(self._send_devtools_cmd({
             "method": "Page.enable",
-        }, False)
+        }, True), 3)
+        if not isinstance(response, dict) or "error" in response or "result" not in response:
+            raise ConnectionError("Page.enable was not acknowledged by the target")
 
     async def disable(self):
         """
@@ -368,32 +382,27 @@ class Tab:
 
 
 async def get_tabs() -> List[Tab]:
-    res = {}
-
-    na = False
+    unavailable = False
+    delay = 0.1
     while True:
         try:
             async with ClientSession() as web:
-                res = await web.get(f"{BASE_ADDRESS}/json", timeout=ClientTimeout(total=3))
+                async with web.get(f"{BASE_ADDRESS}/json", timeout=ClientTimeout(total=3),
+                                   allow_redirects=False) as response:
+                    if response.status != 200:
+                        raise RuntimeError(f"/json did not return 200: {response.status}")
+                    targets = await response.json()
+            return [Tab(target) for target in targets]
         except ClientConnectorError:
-            if not na:
+            if not unavailable:
                 logger.debug("Steam isn't available yet. Wait for a moment...")
-                na = True
-            await sleep(5)
+                unavailable = True
         except ClientOSError:
-            logger.warning(f"The request to {BASE_ADDRESS}/json was reset")
-            await sleep(1)
+            logger.debug("Steam debugger connection was reset; retrying")
         except TimeoutError:
-            logger.warning(f"The request to {BASE_ADDRESS}/json timed out")
-            await sleep(1)
-        else:
-            break
-
-    if res.status == 200:
-        r = await res.json()
-        return [Tab(i) for i in r]
-    else:
-        raise Exception(f"/json did not return 200. {await res.text()}")
+            logger.debug("Steam debugger timed out; retrying")
+        await sleep(delay)
+        delay = min(2.0, delay * 2)
 
 
 async def get_tab(tab_name: str) -> Tab:
@@ -410,7 +419,7 @@ async def get_tab_lambda(test: Callable[[Tab], bool]) -> Tab:
         raise ValueError(f"Tab not found by lambda")
     return tab
 
-SHARED_CTX_NAMES = ["SharedJSContext", "Steam Shared Context presented by Valve™", "Steam", "SP"]
+SHARED_CTX_NAMES = ["SharedJSContext", "Steam Shared Context presented by Valveâ„¢", "Steam", "SP"]
 CLOSEABLE_URLS = ["about:blank", "data:text/html,%3Cbody%3E%3C%2Fbody%3E"] # Closing anything other than these *really* likes to crash Steam
 DO_NOT_CLOSE_URLS = ["Valve Steam Gamepad/default", "Valve%20Steam%20Gamepad"] # Steam Big Picture Mode tab
 

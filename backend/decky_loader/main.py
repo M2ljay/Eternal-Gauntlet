@@ -11,7 +11,7 @@ if hasattr(sys, '_MEIPASS'):
 # Full imports
 import multiprocessing
 multiprocessing.freeze_support()
-from asyncio import AbstractEventLoop, CancelledError, Task, all_tasks, current_task, gather, new_event_loop, set_event_loop, sleep
+from asyncio import AbstractEventLoop, CancelledError, Task, all_tasks, current_task, gather, new_event_loop, set_event_loop, sleep, wait_for
 from logging import basicConfig, getLogger
 from os import path
 from traceback import format_exc
@@ -183,61 +183,69 @@ class PluginManager:
           logger.debug("Did not find pluginOrder setting, set it to default")
 
     async def loader_reinjector(self):
+        delay = 0.25
         while self.reinject:
             tab = None
-            nf = False
-            dc = False
-            while not tab:
-                if not self.reinject:
-                    return
-                try:
-                    tab = await get_gamepadui_tab()
-                except (client_exceptions.ClientConnectorError, client_exceptions.ServerDisconnectedError):
-                    if not dc:
-                        logger.debug("Couldn't connect to debugger, waiting...")
-                        dc = True
-                    pass
-                except ValueError:
-                    if not nf:
-                        logger.debug("Couldn't find GamepadUI tab, waiting...")
-                        nf = True
-                    pass
-                if not tab:
-                    await sleep(5)
-            await tab.open_websocket()
-            self.js_ctx_tab = tab
-            await tab.enable()
-            await self.inject_javascript(tab, True)
+            initialized = False
             try:
+                missing = False
+                unavailable = False
+                while not tab:
+                    if not self.reinject:
+                        return
+                    try:
+                        tab = await get_gamepadui_tab()
+                    except (client_exceptions.ClientConnectorError, client_exceptions.ServerDisconnectedError):
+                        if not unavailable:
+                            logger.debug("Couldn't connect to debugger, waiting...")
+                            unavailable = True
+                    except ValueError:
+                        if not missing:
+                            logger.debug("Couldn't find GamepadUI tab, waiting...")
+                            missing = True
+                    if not tab:
+                        await sleep(delay)
+                        delay = min(2.0, delay * 2)
+                # Discovery and the handshake are one lifecycle boundary. Steam
+                # may replace this exact target between /json and ws_connect.
+                await tab.open_websocket()
+                await tab.enable()
+                self.js_ctx_tab = tab
+                initialized = True
+                await self.inject_javascript(tab, True)
+                delay = 0.25
                 async for msg in tab.listen_for_message():
-                    if msg.get("method", None) == "Page.domContentEventFired":
+                    if msg.get("method") == "Page.domContentEventFired":
                         if not await tab.has_global_var("deckyHasLoaded", False):
                             await self.inject_javascript(tab)
-                    elif msg.get("method", None) == "Inspector.detached":
+                    elif msg.get("method") == "Inspector.detached":
                         if not self.reinject:
                             return
                         logger.info("CEF has requested that we detach.")
-                        await tab.close_websocket()
-                        self.js_ctx_tab = None
                         break
-                # If this is a forceful disconnect the loop will just stop without any failure message. In this case, injector.py will handle this for us so we don't need to close the socket.
-                # This is because of https://github.com/aio-libs/aiohttp/blob/3ee7091b40a1bc58a8d7846e7878a77640e96996/aiohttp/client_ws.py#L321
                 logger.info("CEF has disconnected...")
                 await self.handle_crash()
-                # At this point the loop starts again and we connect to the freshly started Steam client once it is ready.
+            except CancelledError:
+                raise
             except Exception:
                 if not self.reinject:
                     return
-                logger.error("Exception while reading page events " + format_exc())
-                await tab.close_websocket()
-                self.js_ctx_tab = None
-                await self.handle_crash()
-                pass
-        # while True:
-        #     await sleep(5)
-        #     if not await tab.has_global_var("deckyHasLoaded", False):
-        #         logger.info("Plugin loader isn't present in Steam anymore, reinjecting...")
-        #         await self.inject_javascript(tab)
+                logger.error("Exception while connecting to or reading page events " + format_exc())
+                # An endpoint that vanished before Page.enable is a startup
+                # race, not a crash of an injected webhelper.
+                if initialized:
+                    await self.handle_crash()
+            finally:
+                if self.js_ctx_tab is tab:
+                    self.js_ctx_tab = None
+                if tab is not None:
+                    try:
+                        await wait_for(tab.close_websocket(), 2)
+                    except Exception:
+                        pass
+            if self.reinject:
+                await sleep(delay)
+                delay = min(2.0, delay * 2)
 
     async def inject_javascript(self, tab: Tab, first: bool=False, request: Request|None=None):
         logger.info("Loading Decky frontend!")

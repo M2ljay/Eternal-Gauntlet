@@ -4,7 +4,7 @@ from PyInstaller.building.api import EXE, PYZ
 from PyInstaller.utils.hooks import copy_metadata
 
 noconsole_str = os.getenv('DECKY_NOCONSOLE', '0')
-noconsole = bool(noconsole_str)
+noconsole = noconsole_str.strip().lower() in {'1', 'true', 'yes', 'on'}
 repo = os.getenv('DECKY_REPO', 'SteamDeckHomebrew/decky-loader')
 branch = os.getenv('DECKY_BRANCH', 'main')
 with open('build_config.py', 'w') as f:
@@ -44,4 +44,5 @@ exe = EXE(
     name=name,
     upx=True,
     console=not noconsole,
+    version='playhub-version.txt',
 )
