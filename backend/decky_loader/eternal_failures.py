@@ -1,0 +1,146 @@
+"""Eternal-Gauntlet failure report: plugin load and install failures, for Core Health.
+
+The file is <homebrew>/settings/gauntlet-failures.json (see ETERNAL.md for the format). It holds
+the failures that are still current: a later success of the same plugin and stage removes the
+entry, a repeat failure replaces it and raises its count. Writing it never raises: a report that
+cannot be written is logged and dropped, and never breaks a load or an install.
+
+Written by the loader process and by each plugin's backend process (stage "start"), with
+read-modify-write and an atomic replace; on a simultaneous write the last writer wins.
+"""
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+from logging import getLogger
+from os import getpid, path, remove, replace, makedirs
+from time import sleep
+from typing import Any, Dict, List, Optional
+
+logger = getLogger("EternalFailures")
+
+FILE_NAME = "gauntlet-failures.json"
+FORMAT_VERSION = 1
+MAX_ENTRIES = 50
+MAX_ERROR_CHARS = 4000
+STAGES = ("scan", "load", "start", "frontend", "install", "uninstall")
+
+
+def default_path() -> str:
+    from .localplatform.localplatform import get_privileged_path
+    return path.join(get_privileged_path(), "settings", FILE_NAME)
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def _loader_version() -> str:
+    try:
+        from .helpers import get_loader_version
+        return get_loader_version()
+    except Exception:
+        return "unknown"
+
+
+def read(file: Optional[str] = None) -> Dict[str, Any]:
+    file = file or default_path()
+    try:
+        with open(file, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict) and isinstance(data.get("failures"), list):
+            return data
+    except FileNotFoundError:
+        pass
+    except Exception as e:
+        logger.warning(f"Ignoring unreadable {file}: {e}")
+    return {"format": FORMAT_VERSION, "updated": None, "failures": []}
+
+
+def _write(file: str, failures: List[Dict[str, Any]]) -> None:
+    data = {"format": FORMAT_VERSION, "updated": _now(), "failures": failures[-MAX_ENTRIES:]}
+    makedirs(path.dirname(file), exist_ok=True)
+    temp = f"{file}.{getpid()}.tmp"
+    with open(temp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+    # Windows refuses the replace while a reader holds the file open; retry briefly.
+    for attempt in range(10):
+        try:
+            replace(temp, file)
+            return
+        except PermissionError:
+            if attempt == 9:
+                remove(temp)
+                raise
+            sleep(0.05)
+
+
+def record(plugin: str, stage: str, error: str | BaseException, folder: str | None = None,
+           file: Optional[str] = None) -> None:
+    """Record that `plugin` failed at `stage`. Never raises."""
+    try:
+        file = file or default_path()
+        if isinstance(error, BaseException):
+            error = f"{type(error).__name__}: {error}"
+        error = str(error)
+        if len(error) > MAX_ERROR_CHARS:
+            error = "..." + error[-MAX_ERROR_CHARS:]  # keep the end: a traceback's last lines name the error
+        failures = read(file)["failures"]
+        count = 1
+        kept: List[Dict[str, Any]] = []
+        for entry in failures:
+            if entry.get("plugin") == plugin and entry.get("stage") == stage:
+                count += int(entry.get("count", 1))
+            else:
+                kept.append(entry)
+        kept.append({
+            "plugin": plugin,
+            "folder": folder,
+            "stage": stage,
+            "error": error,
+            "time": _now(),
+            "count": count,
+            "loader": _loader_version(),
+        })
+        _write(file, kept)
+    except Exception as e:
+        logger.error(f"Could not record the {stage} failure of {plugin}: {e}")
+
+
+def clear(plugin: str, stage: str, file: Optional[str] = None) -> None:
+    """Remove the entry for `plugin` at `stage` after a success. Never raises."""
+    try:
+        file = file or default_path()
+        failures = read(file)["failures"]
+        kept = [e for e in failures if not (e.get("plugin") == plugin and e.get("stage") == stage)]
+        if len(kept) != len(failures):
+            _write(file, kept)
+    except Exception as e:
+        logger.error(f"Could not clear the {stage} failure of {plugin}: {e}")
+
+
+def keep_only(stage: str, plugins: set[str], file: Optional[str] = None) -> None:
+    """Drop the entries of `stage` whose plugin is not in `plugins` (a rescan's current set). Never raises."""
+    try:
+        file = file or default_path()
+        failures = read(file)["failures"]
+        kept = [e for e in failures if e.get("stage") != stage or e.get("plugin") in plugins]
+        if len(kept) != len(failures):
+            _write(file, kept)
+    except Exception as e:
+        logger.error(f"Could not prune {stage} failures: {e}")
+
+
+def register_routes(context: Any) -> None:
+    async def report_frontend_failure(plugin: str, error: str) -> None:
+        record(str(plugin), "frontend", str(error))
+
+    async def report_frontend_loaded(plugin: str) -> None:
+        clear(str(plugin), "frontend")
+
+    async def get_failures() -> Dict[str, Any]:
+        return read()
+
+    context.ws.add_route("eternal/report_frontend_failure", report_frontend_failure)
+    context.ws.add_route("eternal/report_frontend_loaded", report_frontend_loaded)
+    context.ws.add_route("eternal/get_failures", get_failures)

@@ -20,6 +20,7 @@ if TYPE_CHECKING:
 from .plugin.plugin import PluginWrapper
 from .wsrouter import WSRouter
 from .enums import PluginLoadType
+from . import eternal_failures
 
 Plugins = dict[str, PluginWrapper]
 ReloadQueue = Queue[Tuple[str, str, bool | None] | Tuple[str, str]]
@@ -164,12 +165,14 @@ class Loader:
             return web.Response(text=bundle.read(), content_type="application/javascript")
 
     async def import_plugin(self, file: str, plugin_directory: str, refresh: bool | None = False, batch: bool | None = False):
+        failed_name = plugin_directory
         try:
             async def plugin_emitted_event(event: str, args: Any):
                 self.logger.debug(f"PLUGIN EMITTED EVENT: {event} with args {args}")
                 await self.ws.emit(f"loader/plugin_event", {"plugin": plugin.name, "event": event, "args": args})
 
             plugin = PluginWrapper(file, plugin_directory, self.plugin_path, plugin_emitted_event)
+            failed_name = plugin.name
             if hasattr(self.context, "utilities") and plugin.name in await self.context.utilities.get_setting("disabled_plugins",[]):
                 plugin.disabled = True
                 self.plugins[plugin.name] = plugin
@@ -186,11 +189,14 @@ class Loader:
 
             self.plugins[plugin.name] = plugin.start()
             self.logger.info(f"Loaded {plugin.get_display_name()}")
+            eternal_failures.clear(plugin.name, "load")
+            eternal_failures.clear(plugin_directory, "load")
             if not batch:
                 self.loop.create_task(self.dispatch_plugin(plugin.name, plugin.version, plugin.load_type))
         except Exception as e:
             self.logger.error(f"Could not load {file}. {e}")
             print_exc()
+            eternal_failures.record(failed_name, "load", format_exc(), folder=plugin_directory)
 
     async def dispatch_plugin(self, name: str, version: str | None, load_type: int = PluginLoadType.ESMODULE_V1.value):
         await self.ws.emit("loader/import_plugin", name, version, load_type, True, 15000)        
@@ -199,9 +205,23 @@ class Loader:
         self.logger.info(f"import plugins from {self.plugin_path}")
 
         directories = [i for i in listdir(self.plugin_path) if path.isdir(path.join(self.plugin_path, i)) and path.isfile(path.join(self.plugin_path, i, "plugin.json"))]
+        self.report_orphan_folders(directories)
         for directory in directories:
             self.logger.info(f"found plugin: {directory}")
             await self.import_plugin(path.join(self.plugin_path, directory, "main.py"), directory, False, True)
+
+    def report_orphan_folders(self, plugin_directories: List[str]):
+        """Eternal-Gauntlet: folders in plugins/ without plugin.json are never loaded; report them (stage "scan")."""
+        try:
+            orphans = [i for i in listdir(self.plugin_path) if not i.startswith(".")
+                       and path.isdir(path.join(self.plugin_path, i)) and i not in plugin_directories]
+            for orphan in orphans:
+                self.logger.warning(f"Folder {orphan} in the plugins folder has no plugin.json and is not loaded")
+                eternal_failures.record(orphan, "scan", "No plugin.json: this folder is not loaded as a plugin "
+                                        "(a leftover of a failed install or uninstall?)", folder=orphan)
+            eternal_failures.keep_only("scan", set(orphans))
+        except Exception as e:
+            self.logger.error(f"Could not check the plugins folder for orphan folders: {e}")
 
     async def handle_reloads(self):
         while True:

@@ -33,7 +33,7 @@ from .injector import get_gamepadui_tab, Tab
 from .loader import Loader
 from .settings import SettingsManager
 from .updater import Updater
-from . import eternal_policy
+from . import eternal_policy, eternal_failures
 from .utilities import Utilities
 from .enums import UserType
 from .wsrouter import WSRouter
@@ -78,6 +78,7 @@ class PluginManager:
         self.utilities = Utilities(self)
         self.updater = Updater(self)
         eternal_policy.register_routes(self)
+        eternal_failures.register_routes(self)
         self.last_webhelper_exit: float = 0
         self.webhelper_crash_count: int = 0
         self.inject_fallback: bool = False
