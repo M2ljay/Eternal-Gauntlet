@@ -103,10 +103,12 @@ with no query or fragment. `pyinstaller.spec` bakes `DECKY_CORE_MANAGED` from th
   uninstall removes all of the plugin's entries; a `scan` entry goes when the folder goes. At most 50 entries, oldest
   dropped. Newest last.
 - Written with an atomic replace (a uniquely named temporary file + rename, retried while a reader holds the file on
-  Windows). The loader and each plugin's backend process (stage `start`) write it. Inside one process every
-  read-modify-write holds a lock (the loader writes from its event loop and from worker threads); across processes a
-  simultaneous write is not merged, and the last writer wins. Read it with
-  sharing (do not lock it), and treat an unreadable file as "no data" and retry later.
+  Windows). The loader and each plugin's backend process (stage `start`) write it. Every read-modify-write holds an
+  OS lock on `gauntlet-failures.json.lock` next to it (`msvcrt.locking` on Windows, `fcntl.flock` elsewhere), with a
+  thread lock inside it, so simultaneous writers lose no entries. A writer waits up to 2 seconds for the lock; past
+  that it writes anyway (and logs it once), so a stuck lock never drops a report. The lock file stays; never delete
+  it. Readers (Core) take no lock: read the report with sharing (do not lock it), and treat an unreadable file as
+  "no data" and retry later.
 
 ## Transactional installs
 

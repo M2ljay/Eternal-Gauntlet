@@ -6,21 +6,24 @@ entry, a repeat failure replaces it and raises its count. Writing it never raise
 cannot be written is logged and dropped, and never breaks a load or an install.
 
 Written by the loader process and by each plugin's backend process (stage "start"), with
-read-modify-write and an atomic replace. Within one process the read-modify-write is serialized
-by a lock (the loader writes from its event loop and from worker threads); across processes a
-simultaneous write is not merged, and the last writer wins.
+read-modify-write and an atomic replace. The read-modify-write holds an OS lock on a sibling
+lock file (<file>.lock) across processes, and a thread lock inside it (the loader writes from its
+event loop and from worker threads). If the OS lock cannot be had within LOCK_TIMEOUT seconds the
+report is written anyway (logged once per process): a stale lock must never lose a report.
 """
 from __future__ import annotations
 
 import json
 import os
+import sys
 import threading
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from logging import getLogger
 from os import path, remove, replace, makedirs
-from time import sleep
-from typing import Any, Dict, List, Optional, cast
+from time import monotonic, sleep
+from typing import Any, Dict, Generator, List, Optional, cast
 
 logger = getLogger("EternalFailures")
 
@@ -29,6 +32,8 @@ FORMAT_VERSION = 1
 MAX_ENTRIES = 50
 MAX_ERROR_CHARS = 4000
 STAGES = ("scan", "load", "start", "frontend", "install", "uninstall")
+LOCK_TIMEOUT = 2.0  # seconds to wait for another process's write
+LOCK_RETRY_DELAY = 0.02
 
 # Serializes every read-modify-write of the file in this process (read() takes no lock: it only
 # reads a file that is always replaced whole).
@@ -42,8 +47,74 @@ def _reset_lock_in_child() -> None:
     _lock = threading.Lock()
 
 
-if hasattr(os, "register_at_fork"):
+if sys.platform != "win32":  # no fork on Windows
     os.register_at_fork(after_in_child=_reset_lock_in_child)
+
+_lock_timeout_logged = False
+
+
+def _try_lock(fd: int) -> bool:
+    """One non-blocking attempt at an exclusive OS lock on the open lock file."""
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except OSError:
+        return False
+
+
+def _unlock(fd: int) -> None:
+    if sys.platform == "win32":
+        import msvcrt
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(fd, fcntl.LOCK_UN)
+
+
+@contextmanager
+def _file_lock(file: str) -> Generator[None, None, None]:
+    """Cross-process lock on <file>.lock, waited for up to LOCK_TIMEOUT. Without it, go on unlocked."""
+    global _lock_timeout_logged
+    fd: Optional[int] = None
+    locked = False
+    try:
+        makedirs(path.dirname(file), exist_ok=True)
+        fd = os.open(f"{file}.lock", os.O_RDWR | os.O_CREAT, 0o644)
+        deadline = monotonic() + LOCK_TIMEOUT
+        while not (locked := _try_lock(fd)) and monotonic() < deadline:
+            sleep(LOCK_RETRY_DELAY)
+    except OSError as e:
+        logger.debug(f"No lock file for {file}: {e}")
+    if not locked and not _lock_timeout_logged:
+        _lock_timeout_logged = True
+        logger.warning(f"Could not lock {file}.lock within {LOCK_TIMEOUT} s; writing without it")
+    try:
+        yield
+    finally:
+        if fd is not None:
+            try:
+                if locked:
+                    _unlock(fd)
+            except OSError as e:
+                logger.warning(f"Could not unlock {file}.lock: {e}")
+            finally:
+                os.close(fd)
+
+
+@contextmanager
+def _exclusive(file: str) -> Generator[None, None, None]:
+    """The read-modify-write guard: the OS lock across processes, the thread lock inside it.
+    The lock file is never deleted: removing it would let two writers lock different files."""
+    with _file_lock(file):
+        with _lock:
+            yield
 
 
 def default_path() -> str:
@@ -108,7 +179,7 @@ def record(plugin: str, stage: str, error: str | BaseException, folder: str | No
         if len(error) > MAX_ERROR_CHARS:
             error = "..." + error[-MAX_ERROR_CHARS:]  # keep the end: a traceback's last lines name the error
         loader = _loader_version()
-        with _lock:
+        with _exclusive(file):
             failures = read(file)["failures"]
             count = 1
             kept: List[Dict[str, Any]] = []
@@ -135,7 +206,7 @@ def clear(plugin: str, stage: str, file: Optional[str] = None) -> None:
     """Remove the entry for `plugin` at `stage` after a success. Never raises."""
     try:
         file = file or default_path()
-        with _lock:
+        with _exclusive(file):
             failures = read(file)["failures"]
             kept = [e for e in failures if not (e.get("plugin") == plugin and e.get("stage") == stage)]
             if len(kept) != len(failures):
@@ -148,7 +219,7 @@ def forget(plugin: str, file: Optional[str] = None) -> None:
     """Remove every entry of `plugin` (it was uninstalled). Never raises."""
     try:
         file = file or default_path()
-        with _lock:
+        with _exclusive(file):
             failures = read(file)["failures"]
             kept = [e for e in failures if e.get("plugin") != plugin]
             if len(kept) != len(failures):
@@ -161,7 +232,7 @@ def keep_only(stage: str, plugins: set[str], file: Optional[str] = None) -> None
     """Drop the entries of `stage` whose plugin is not in `plugins` (a rescan's current set). Never raises."""
     try:
         file = file or default_path()
-        with _lock:
+        with _exclusive(file):
             failures = read(file)["failures"]
             kept = [e for e in failures if e.get("stage") != stage or e.get("plugin") in plugins]
             if len(kept) != len(failures):
