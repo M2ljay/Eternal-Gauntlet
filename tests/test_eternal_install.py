@@ -70,6 +70,7 @@ class InstallTestCase(unittest.TestCase):
             mock.patch.object(eternal_failures, "default_path", return_value=self.failures_file),
             mock.patch.dict(os.environ, {"DECKY_STORE_URL": ""}),
             mock.patch.object(browser_module, "sleep", mock.AsyncMock()),
+            mock.patch.object(eternal_install.time, "sleep"),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -122,6 +123,17 @@ class StageValidationTests(InstallTestCase):
         self.assert_refused(make_zip({"Demo/plugin.json": "{nope"}), "not valid JSON")
         self.assert_refused(make_zip({"Demo/plugin.json": json.dumps({"author": "x", "flags": []})}), "no name")
         self.assert_refused(make_zip({".hidden/plugin.json": plugin_json()}), "Invalid plugin folder name")
+
+    def test_windows_invalid_folder_names_are_refused(self):
+        for folder in ("Demo.", "Demo ", "CON", "con", "Nul", "aux.txt", "PRN.tar.gz", "COM1", "com9.zip",
+                       "LPT1", "lpt9"):
+            with self.subTest(folder=folder):
+                self.assert_refused(make_zip({f"{folder}/plugin.json": plugin_json()}), "Invalid plugin folder name")
+
+    def test_names_close_to_reserved_ones_are_allowed(self):
+        for folder in ("CONSOLE", "Com10", "LPT0", "nul-plugin", "Auxiliary", "Demo.v2"):
+            with self.subTest(folder=folder):
+                self.assertEqual(eternal_install._top_folder([f"{folder}/plugin.json"]), folder)
 
     def test_staging_is_next_to_plugins(self):
         staged = eternal_install.stage(BytesIO(good_zip()), "", str(self.plugins))
@@ -222,6 +234,85 @@ class InstallFlowTests(InstallTestCase):
         self.assertIn("belongs to another plugin", self.failures()[0]["error"])
 
 
+class RenameRetryTests(InstallTestCase):
+    def flaky_rename(self, failures, error=None):
+        """os.rename that fails `failures` times (PermissionError by default), then renames."""
+        real_rename = os.rename
+        calls = []
+
+        def rename(src, dst):
+            calls.append((src, dst))
+            if len(calls) <= failures:
+                raise error or PermissionError(32, "The process cannot access the file")
+            return real_rename(src, dst)
+        return rename, calls
+
+    def test_sharing_violation_is_retried(self):
+        (self.home / "a").mkdir()
+        rename, calls = self.flaky_rename(3)
+        with mock.patch.object(eternal_install.os, "rename", rename):
+            eternal_install.rename(str(self.home / "a"), str(self.home / "b"))
+        self.assertEqual(len(calls), 4)
+        self.assertTrue((self.home / "b").is_dir())
+        self.assertEqual(eternal_install.time.sleep.call_count, 3)
+        eternal_install.time.sleep.assert_called_with(eternal_install.RENAME_RETRY_DELAY)
+
+    def test_gives_up_after_the_last_attempt(self):
+        (self.home / "a").mkdir()
+        rename, calls = self.flaky_rename(100)
+        with mock.patch.object(eternal_install.os, "rename", rename), self.assertRaises(PermissionError):
+            eternal_install.rename(str(self.home / "a"), str(self.home / "b"))
+        self.assertEqual(len(calls), eternal_install.RENAME_ATTEMPTS)
+
+    def test_other_errors_are_not_retried(self):
+        rename, calls = self.flaky_rename(100, FileNotFoundError(2, "gone"))
+        with mock.patch.object(eternal_install.os, "rename", rename), self.assertRaises(FileNotFoundError):
+            eternal_install.rename(str(self.home / "a"), str(self.home / "b"))
+        self.assertEqual(len(calls), 1)
+        eternal_install.time.sleep.assert_not_called()
+
+    def test_update_survives_a_brief_sharing_violation(self):
+        b, _ = self.make_browser()
+        self.install(b, good_zip(version="1.0.0"))
+        rename, _ = self.flaky_rename(2)
+        with mock.patch.object(eternal_install.os, "rename", rename):
+            self.install(b, good_zip(version="2.0.0"), version="2.0.0")
+        self.assertEqual((self.plugins / "Demo" / "dist" / "index.js").read_text(), "// 2.0.0\n")
+        self.assertTrue(self.staging_is_clean())
+        self.assertEqual(self.failures(), [])
+
+    def test_rollback_rename_is_retried(self):
+        b, _ = self.make_browser()
+        self.install(b, good_zip(version="1.0.0"))
+        real_rename = os.rename
+        restore_attempts = []
+
+        def rename(src, dst):
+            if Path(dst) == self.plugins / "Demo" and "new" in Path(src).parts:
+                raise FileExistsError(17, "swap refused")  # not retried: the rollback starts at once
+            if Path(dst) == self.plugins / "Demo" and "old" in Path(src).parts:
+                restore_attempts.append(src)
+                if len(restore_attempts) <= 2:
+                    raise PermissionError(32, "The process cannot access the file")
+            return real_rename(src, dst)
+
+        with mock.patch.object(eternal_install.os, "rename", rename):
+            self.install(b, good_zip(version="2.0.0"), version="2.0.0")
+        self.assertEqual(len(restore_attempts), 3)
+        self.assertEqual((self.plugins / "Demo" / "dist" / "index.js").read_text(), "// 1.0.0\n")
+        self.assertTrue(self.staging_is_clean())
+
+    def test_uninstall_survives_a_brief_sharing_violation(self):
+        b, _ = self.make_browser()
+        self.install(b, good_zip())
+        rename, calls = self.flaky_rename(2)
+        with mock.patch.object(eternal_install.os, "rename", rename):
+            asyncio.run(b.uninstall_plugin("Demo"))
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(self.plugin_dirs(), [])
+        self.assertTrue(self.staging_is_clean())
+
+
 class UninstallAndRecoveryTests(InstallTestCase):
     def test_uninstall_rename_failure_keeps_folder_whole(self):
         b, loader = self.make_browser()
@@ -263,6 +354,24 @@ class UninstallAndRecoveryTests(InstallTestCase):
         self.assertEqual(eternal_install.local_artifact_path("file:///C:/Users/v/p.zip"), "C:/Users/v/p.zip")
         self.assertEqual(eternal_install.local_artifact_path("file://C:\\Users\\v\\p.zip"), "C:\\Users\\v\\p.zip")
         self.assertEqual(eternal_install.local_artifact_path("file:///home/v/p.zip"), "/home/v/p.zip")
+
+    def test_file_url_is_percent_decoded(self):
+        self.assertEqual(eternal_install.local_artifact_path("file:///C:/Users/v/Awesome%20Mix.zip"),
+                         "C:/Users/v/Awesome Mix.zip")
+        self.assertEqual(eternal_install.local_artifact_path("file:///home/v/My%20Plugins/caf%C3%A9.zip"),
+                         "/home/v/My Plugins/caf\u00e9.zip")
+
+    def test_install_from_a_folder_with_spaces(self):
+        b, _ = self.make_browser()
+        data = good_zip()
+        folder = self.home / "My Downloads"
+        folder.mkdir()
+        artifact = folder / "Awesome Mix.zip"
+        artifact.write_bytes(data)
+        url = "file://" + artifact.as_posix().replace(" ", "%20")
+        asyncio.run(b._install(url, "Demo", "1.0.0", sha256(data).hexdigest()))
+        self.assertEqual(self.plugin_dirs(), ["Demo"])
+        self.assertEqual(self.failures(), [])
 
 
 if __name__ == "__main__":

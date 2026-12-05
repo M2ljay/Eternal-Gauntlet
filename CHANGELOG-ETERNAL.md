@@ -3,6 +3,15 @@
 Fork changes only; upstream's history is in git. Both lines carry the same layers unless noted.
 See ETERNAL.md for details.
 
+## Unreleased
+
+- Installs: `file://` artifacts are percent-decoded (a ZIP in a path with spaces installs); renames in an install,
+  update, rollback or uninstall are retried briefly on a Windows sharing violation; a top folder Windows cannot hold
+  (trailing dot or space, `CON`/`NUL`/`COM1`/... names) is refused.
+- Failure report: writes inside the loader are serialized; temporary files are uniquely named.
+- Frontend: the policy is read at start-up and cached, so hidden Store, Updater and Developer controls no longer
+  flash in on the first render.
+
 ## Mark IV (2026-12)
 
 Lines: `eternal/v3` (new, from `eternal/base` = Decky 3.3.1 + Playhub reconnect patch) for today's webpack Steam,

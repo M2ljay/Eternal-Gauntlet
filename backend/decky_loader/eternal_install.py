@@ -14,19 +14,26 @@ import json
 import os
 import shutil
 import stat
+import re
 import sys
+import time
 import uuid
 from hashlib import sha256
 from io import BytesIO
 from logging import getLogger
 from os import path
 from typing import Any, Dict, List, Set, cast
+from urllib.parse import unquote
 from zipfile import BadZipFile, ZipFile
 
 logger = getLogger("EternalInstall")
 
 STAGING_DIR_NAME = "plugins.gauntlet-staging"
 MAX_UNCOMPRESSED_BYTES = 4 * 1024 * 1024 * 1024  # 4 GiB: refuse zip bombs
+RENAME_ATTEMPTS = 10
+RENAME_RETRY_DELAY = 0.05  # seconds
+# Windows device names, refused as a folder name with or without an extension ("nul", "COM1.txt").
+_RESERVED_NAME = re.compile(r"^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$", re.IGNORECASE)
 
 
 class InstallError(Exception):
@@ -38,11 +45,26 @@ def staging_root(plugin_path: str) -> str:
 
 
 def local_artifact_path(artifact: str) -> str:
-    """file:// artifact to a path. Upstream used artifact[7:], which breaks file:///C:/... on Windows."""
-    local = artifact[len("file://"):]
+    """file:// artifact to a path. Upstream used artifact[7:], which breaks file:///C:/... on Windows.
+
+    The URL is percent-decoded, so file:///C:/Users/v/Awesome%20Mix.zip names "Awesome Mix.zip"."""
+    local = unquote(artifact[len("file://"):])
     if len(local) >= 3 and local[0] == "/" and local[2] == ":" and local[1].isalpha():
         local = local[1:]
     return local
+
+
+def rename(source: str, target: str) -> None:
+    """os.rename, retried briefly on PermissionError: on Windows a scanner, indexer or reader holding
+    a file open fails a rename with a sharing violation for a moment. Any other error is raised at once."""
+    for attempt in range(RENAME_ATTEMPTS):
+        try:
+            os.rename(source, target)
+            return
+        except PermissionError:
+            if attempt == RENAME_ATTEMPTS - 1:
+                raise
+            time.sleep(RENAME_RETRY_DELAY)
 
 
 def rmtree(target: str) -> None:
@@ -74,7 +96,8 @@ def _top_folder(names: List[str]) -> str:
     if len(tops) != 1:
         raise InstallError(f"Plugin ZIP must hold exactly one top folder, found {sorted(tops) or 'none'}")
     top = tops.pop()
-    if top.startswith(".") or top in (STAGING_DIR_NAME,):
+    if (top.startswith(".") or top in (STAGING_DIR_NAME,) or top.endswith((".", " "))
+            or _RESERVED_NAME.match(top)):
         raise InstallError(f"Invalid plugin folder name {top!r}")
     return top
 
@@ -180,13 +203,13 @@ def commit(staged: StagedPlugin, plugin_path: str, previous_folder: str | None) 
         for folder in aside:
             source = path.join(plugin_path, folder)
             if path.lexists(source):
-                os.rename(source, path.join(old_root, folder))
+                rename(source, path.join(old_root, folder))
                 moved.append(folder)
-        os.rename(staged.staged_dir, target)
+        rename(staged.staged_dir, target)
     except Exception as e:
         for folder in reversed(moved):
             try:
-                os.rename(path.join(old_root, folder), path.join(plugin_path, folder))
+                rename(path.join(old_root, folder), path.join(plugin_path, folder))
             except Exception as restore_error:
                 logger.critical(f"Could not restore {folder} from {old_root}: {restore_error}; recover() retries at next start")
                 raise InstallError(f"Install failed ({e}) and the previous version is still in {old_root}")
@@ -206,7 +229,7 @@ def remove_plugin_dir(plugin_dir: str, plugin_path: str) -> None:
     transaction = path.join(staging_root(plugin_path), uuid.uuid4().hex)
     os.makedirs(path.join(transaction, "removed"))
     try:
-        os.rename(plugin_dir, path.join(transaction, "removed", path.basename(plugin_dir)))
+        rename(plugin_dir, path.join(transaction, "removed", path.basename(plugin_dir)))
     except Exception:
         rmtree(transaction)
         raise
@@ -230,7 +253,7 @@ def recover(plugin_path: str) -> None:
                 target = path.join(plugin_path, folder)
                 if not path.lexists(target):
                     try:
-                        os.rename(path.join(old_root, folder), target)
+                        rename(path.join(old_root, folder), target)
                         logger.warning(f"Restored {folder} from an interrupted install")
                     except Exception as e:
                         logger.error(f"Could not restore {folder} from {old_root}: {e}")
