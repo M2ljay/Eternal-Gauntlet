@@ -102,20 +102,26 @@ with no query or fragment. `pyinstaller.spec` bakes `DECKY_CORE_MANAGED` from th
 - A repeat failure replaces its entry (count + 1); a later success of the same plugin and stage removes it; an
   uninstall removes all of the plugin's entries; a `scan` entry goes when the folder goes. At most 50 entries, oldest
   dropped. Newest last.
-- Written with an atomic replace (temporary file + rename, retried while a reader holds the file on Windows).
-  The loader and each plugin's backend process write it; on a simultaneous write the last writer wins. Read it with
+- Written with an atomic replace (a uniquely named temporary file + rename, retried while a reader holds the file on
+  Windows). The loader and each plugin's backend process (stage `start`) write it. Inside one process every
+  read-modify-write holds a lock (the loader writes from its event loop and from worker threads); across processes a
+  simultaneous write is not merged, and the last writer wins. Read it with
   sharing (do not lock it), and treat an unreadable file as "no data" and retry later.
 
 ## Transactional installs
 
 `eternal_install.py`. A plugin ZIP is hash-checked, extracted into `<homebrew>/plugins.gauntlet-staging/<id>/new/`
-(next to `plugins/`, never inside it), and validated: exactly one top folder, no absolute or `..` paths, at most
-4 GiB unpacked, a parseable `plugin.json` with `name`, `author` and `flags` whose name matches the request (dev
-installs take the name from it). Remote binaries are downloaded into the staged folder. Only then is the running
-version stopped and moved to `<id>/old/`, and the new folder renamed into `plugins/`; if that fails the old version
-is moved back and restarted. Uninstall moves the folder out of `plugins/` in one rename before deleting it, so a
-file in use on Windows leaves it whole. At startup `recover()` restores any version an interrupted swap left in
-staging, then deletes staging (never the only copy of a plugin).
+(next to `plugins/`, never inside it), and validated: exactly one top folder (not a name Windows refuses: no
+trailing dot or space, no device name such as `CON`, `NUL`, `COM1` or `LPT1`, with or without an extension), no
+absolute or `..` paths, at most 4 GiB unpacked, a parseable `plugin.json` with `name`, `author` and `flags` whose
+name matches the request (dev installs take the name from it). Remote binaries are downloaded into the staged
+folder. Only then is the running version stopped and moved to `<id>/old/`, and the new folder renamed into
+`plugins/`; if that fails the old version is moved back and restarted. Uninstall moves the folder out of `plugins/`
+in one rename before deleting it, so a file in use on Windows leaves it whole. At startup `recover()` restores any
+version an interrupted swap left in staging, then deletes staging (never the only copy of a plugin). Every rename in
+a transaction (swap, rollback, uninstall, recovery) is retried for up to half a second (10 tries, 50 ms apart) on
+`PermissionError`, which is how a Windows sharing violation from a scanner or indexer shows up; any other error
+fails at once.
 
 Differences from upstream: an update stops the old version (`stop()`) instead of uninstalling it, so its
 `_uninstall` hook does not run and its hidden/frozen/disabled/order settings are kept; `loader/plugin_download_finish`
@@ -169,7 +175,7 @@ fork tests on Windows. Upstream's workflows are unchanged and still run on push.
   `get_username`, `get_effective_username` and `get_unprivileged_user` fall back to `getpass.getuser()`, then
   `%USERNAME%`.
 - **Deleting plugins (fixed):** read-only files no longer stop a delete; uninstall no longer half-deletes a folder
-  with a file in use; `file:///C:/...` artifacts work.
+  with a file in use; `file:///C:/...` artifacts work, percent-encoded too (`Awesome%20Mix.zip`).
 - **No self-update on Windows:** `Updater.isSupported = ON_LINUX` upstream. Core installs and updates Decky
   (`DeckyInstallerService`), and Gauntlet builds say so (`DECKY_CORE_MANAGED`).
 - **Stubbed platform layer:** `localplatformwin.py` stubs `restart_webhelper`, services, chown/chmod.

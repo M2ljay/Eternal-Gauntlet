@@ -19,11 +19,14 @@ export const defaultEternalPolicy: EternalPolicy = {
 const fetchEternalPolicy = DeckyBackend.callable<[], Partial<EternalPolicy>>('eternal/get_policy');
 
 let policyPromise: Promise<EternalPolicy> | null = null;
+// The answer once the backend has given it: hooks start from it, so controls the policy hides never
+// flash in on a first render. Kept only on success; a failed read is retried by the next caller.
+let cachedPolicy: EternalPolicy | null = null;
 
 export function getEternalPolicy(): Promise<EternalPolicy> {
   if (!policyPromise) {
     policyPromise = fetchEternalPolicy()
-      .then((policy) => ({ ...defaultEternalPolicy, ...policy }))
+      .then((policy) => (cachedPolicy = { ...defaultEternalPolicy, ...policy }))
       .catch((e) => {
         console.error('Eternal: could not read the policy, using upstream defaults', e);
         policyPromise = null;
@@ -34,7 +37,7 @@ export function getEternalPolicy(): Promise<EternalPolicy> {
 }
 
 export function useEternalPolicy(): EternalPolicy {
-  const [policy, setPolicy] = useState<EternalPolicy>(defaultEternalPolicy);
+  const [policy, setPolicy] = useState<EternalPolicy>(() => cachedPolicy ?? defaultEternalPolicy);
   useEffect(() => {
     let active = true;
     getEternalPolicy().then((value) => active && setPolicy(value));

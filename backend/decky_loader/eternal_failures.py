@@ -6,14 +6,19 @@ entry, a repeat failure replaces it and raises its count. Writing it never raise
 cannot be written is logged and dropped, and never breaks a load or an install.
 
 Written by the loader process and by each plugin's backend process (stage "start"), with
-read-modify-write and an atomic replace; on a simultaneous write the last writer wins.
+read-modify-write and an atomic replace. Within one process the read-modify-write is serialized
+by a lock (the loader writes from its event loop and from worker threads); across processes a
+simultaneous write is not merged, and the last writer wins.
 """
 from __future__ import annotations
 
 import json
+import os
+import threading
+import uuid
 from datetime import datetime, timezone
 from logging import getLogger
-from os import getpid, path, remove, replace, makedirs
+from os import path, remove, replace, makedirs
 from time import sleep
 from typing import Any, Dict, List, Optional, cast
 
@@ -24,6 +29,21 @@ FORMAT_VERSION = 1
 MAX_ENTRIES = 50
 MAX_ERROR_CHARS = 4000
 STAGES = ("scan", "load", "start", "frontend", "install", "uninstall")
+
+# Serializes every read-modify-write of the file in this process (read() takes no lock: it only
+# reads a file that is always replaced whole).
+_lock = threading.Lock()
+
+
+def _reset_lock_in_child() -> None:
+    # A plugin backend forked (Linux) while another loader thread held the lock would otherwise
+    # inherit it locked and hang on its first record("start").
+    global _lock
+    _lock = threading.Lock()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_lock_in_child)
 
 
 def default_path() -> str:
@@ -62,7 +82,7 @@ def read(file: Optional[str] = None) -> Dict[str, Any]:
 def _write(file: str, failures: List[Dict[str, Any]]) -> None:
     data = {"format": FORMAT_VERSION, "updated": _now(), "failures": failures[-MAX_ENTRIES:]}
     makedirs(path.dirname(file), exist_ok=True)
-    temp = f"{file}.{getpid()}.tmp"
+    temp = f"{file}.{uuid.uuid4().hex}.tmp"
     with open(temp, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
     # Windows refuses the replace while a reader holds the file open; retry briefly.
@@ -87,24 +107,26 @@ def record(plugin: str, stage: str, error: str | BaseException, folder: str | No
         error = str(error)
         if len(error) > MAX_ERROR_CHARS:
             error = "..." + error[-MAX_ERROR_CHARS:]  # keep the end: a traceback's last lines name the error
-        failures = read(file)["failures"]
-        count = 1
-        kept: List[Dict[str, Any]] = []
-        for entry in failures:
-            if entry.get("plugin") == plugin and entry.get("stage") == stage:
-                count += int(entry.get("count", 1))
-            else:
-                kept.append(entry)
-        kept.append({
-            "plugin": plugin,
-            "folder": folder,
-            "stage": stage,
-            "error": error,
-            "time": _now(),
-            "count": count,
-            "loader": _loader_version(),
-        })
-        _write(file, kept)
+        loader = _loader_version()
+        with _lock:
+            failures = read(file)["failures"]
+            count = 1
+            kept: List[Dict[str, Any]] = []
+            for entry in failures:
+                if entry.get("plugin") == plugin and entry.get("stage") == stage:
+                    count += int(entry.get("count", 1))
+                else:
+                    kept.append(entry)
+            kept.append({
+                "plugin": plugin,
+                "folder": folder,
+                "stage": stage,
+                "error": error,
+                "time": _now(),
+                "count": count,
+                "loader": loader,
+            })
+            _write(file, kept)
     except Exception as e:
         logger.error(f"Could not record the {stage} failure of {plugin}: {e}")
 
@@ -113,10 +135,11 @@ def clear(plugin: str, stage: str, file: Optional[str] = None) -> None:
     """Remove the entry for `plugin` at `stage` after a success. Never raises."""
     try:
         file = file or default_path()
-        failures = read(file)["failures"]
-        kept = [e for e in failures if not (e.get("plugin") == plugin and e.get("stage") == stage)]
-        if len(kept) != len(failures):
-            _write(file, kept)
+        with _lock:
+            failures = read(file)["failures"]
+            kept = [e for e in failures if not (e.get("plugin") == plugin and e.get("stage") == stage)]
+            if len(kept) != len(failures):
+                _write(file, kept)
     except Exception as e:
         logger.error(f"Could not clear the {stage} failure of {plugin}: {e}")
 
@@ -125,10 +148,11 @@ def forget(plugin: str, file: Optional[str] = None) -> None:
     """Remove every entry of `plugin` (it was uninstalled). Never raises."""
     try:
         file = file or default_path()
-        failures = read(file)["failures"]
-        kept = [e for e in failures if e.get("plugin") != plugin]
-        if len(kept) != len(failures):
-            _write(file, kept)
+        with _lock:
+            failures = read(file)["failures"]
+            kept = [e for e in failures if e.get("plugin") != plugin]
+            if len(kept) != len(failures):
+                _write(file, kept)
     except Exception as e:
         logger.error(f"Could not forget the failures of {plugin}: {e}")
 
@@ -137,10 +161,11 @@ def keep_only(stage: str, plugins: set[str], file: Optional[str] = None) -> None
     """Drop the entries of `stage` whose plugin is not in `plugins` (a rescan's current set). Never raises."""
     try:
         file = file or default_path()
-        failures = read(file)["failures"]
-        kept = [e for e in failures if e.get("stage") != stage or e.get("plugin") in plugins]
-        if len(kept) != len(failures):
-            _write(file, kept)
+        with _lock:
+            failures = read(file)["failures"]
+            kept = [e for e in failures if e.get("stage") != stage or e.get("plugin") in plugins]
+            if len(kept) != len(failures):
+                _write(file, kept)
     except Exception as e:
         logger.error(f"Could not prune {stage} failures: {e}")
 

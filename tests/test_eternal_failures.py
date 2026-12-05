@@ -69,6 +69,40 @@ class FailureFileTests(unittest.TestCase):
         eternal_failures.record("P", "load", "boom", file=bad)
         eternal_failures.clear("P", "load", file=bad)
 
+    def test_concurrent_writers_lose_no_update(self):
+        import threading
+        threads = [threading.Thread(target=lambda i=i: [eternal_failures.record(f"P{i}", "load", "x", file=self.file)
+                                                     for _ in range(5)]) for i in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        entries = self.entries()
+        self.assertEqual(sorted((e["plugin"], e["count"]) for e in entries), [(f"P{i}", 5) for i in range(8)])
+        self.assertEqual(os.listdir(os.path.dirname(self.file)), [eternal_failures.FILE_NAME])  # no stray temp files
+
+    def test_temp_files_are_unique_per_write(self):
+        temps = []
+        real_replace = eternal_failures.replace
+
+        def capture(src, dst):
+            temps.append(src)
+            return real_replace(src, dst)
+        with mock.patch.object(eternal_failures, "replace", capture):
+            eternal_failures.record("P", "load", "a", file=self.file)
+            eternal_failures.record("Q", "load", "b", file=self.file)
+        self.assertEqual(len(set(temps)), 2)
+        for temp in temps:
+            self.assertRegex(os.path.basename(temp), r"^gauntlet-failures\.json\.[0-9a-f]{32}\.tmp$")
+
+    def test_forked_child_gets_a_free_lock(self):
+        held = eternal_failures._lock
+        with held:
+            eternal_failures._reset_lock_in_child()
+            self.addCleanup(setattr, eternal_failures, "_lock", held)
+            self.assertTrue(eternal_failures._lock.acquire(blocking=False))
+            eternal_failures._lock.release()
+
     def test_corrupt_file_is_replaced(self):
         os.makedirs(os.path.dirname(self.file))
         with open(self.file, "w") as f:
