@@ -8,7 +8,8 @@ See ETERNAL.md for details.
 - Installs: `file://` artifacts are percent-decoded (a ZIP in a path with spaces installs); renames in an install,
   update, rollback or uninstall are retried briefly on a Windows sharing violation; a top folder Windows cannot hold
   (trailing dot or space, `CON`/`NUL`/`COM1`/... names) is refused.
-- Failure report: writes inside the loader are serialized; temporary files are uniquely named.
+- Failure report: writes are serialized across the loader and the plugin backends (a lock file,
+  `gauntlet-failures.json.lock`, plus a thread lock); temporary files are uniquely named.
 - Frontend: the policy is read at start-up and cached, so hidden Store, Updater and Developer controls no longer
   flash in on the first render.
 

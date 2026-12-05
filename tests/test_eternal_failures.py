@@ -21,6 +21,13 @@ from decky_loader import eternal_failures  # noqa: E402
 from decky_loader import loader as loader_module  # noqa: E402
 
 
+def record_many(file, prefix, times, start):
+    """Child process of FailureFileTests.test_processes_lose_no_update (module level: spawn pickles it)."""
+    start.wait(10)
+    for _ in range(times):
+        eternal_failures.record(prefix, "start", "boom", file=file)
+
+
 class FailureFileTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -79,7 +86,51 @@ class FailureFileTests(unittest.TestCase):
             t.join()
         entries = self.entries()
         self.assertEqual(sorted((e["plugin"], e["count"]) for e in entries), [(f"P{i}", 5) for i in range(8)])
-        self.assertEqual(os.listdir(os.path.dirname(self.file)), [eternal_failures.FILE_NAME])  # no stray temp files
+        self.assertEqual(sorted(os.listdir(os.path.dirname(self.file))),  # no stray temp files
+                         [eternal_failures.FILE_NAME, eternal_failures.FILE_NAME + ".lock"])
+
+    def test_processes_lose_no_update(self):
+        import multiprocessing
+        ctx = multiprocessing.get_context("spawn")  # what Windows uses; also avoids forking the test runner
+        start = ctx.Event()
+        procs = [ctx.Process(target=record_many, args=(self.file, f"P{i}", 6, start)) for i in range(6)]
+        for p in procs:
+            p.start()
+        start.set()
+        for p in procs:
+            p.join(60)
+            self.assertEqual(p.exitcode, 0)
+        self.assertEqual(sorted((e["plugin"], e["count"]) for e in self.entries()), [(f"P{i}", 6) for i in range(6)])
+
+    def hold_os_lock(self):
+        os.makedirs(os.path.dirname(self.file), exist_ok=True)
+        fd = os.open(self.file + ".lock", os.O_RDWR | os.O_CREAT)
+        self.assertTrue(eternal_failures._try_lock(fd))
+        return fd
+
+    def test_writer_waits_for_the_os_lock(self):
+        import threading
+        import time
+        fd = self.hold_os_lock()
+        writer = threading.Thread(target=eternal_failures.record, args=("P", "load", "x"), kwargs={"file": self.file})
+        writer.start()
+        time.sleep(0.3)
+        self.assertFalse(os.path.exists(self.file))  # still waiting
+        eternal_failures._unlock(fd)
+        os.close(fd)
+        writer.join(5)
+        self.assertEqual([e["plugin"] for e in self.entries()], ["P"])
+
+    def test_writes_anyway_when_the_lock_cannot_be_had_and_logs_once(self):
+        fd = self.hold_os_lock()
+        self.addCleanup(os.close, fd)
+        with mock.patch.object(eternal_failures, "LOCK_TIMEOUT", 0.05), \
+                mock.patch.object(eternal_failures, "_lock_timeout_logged", False), \
+                self.assertLogs(eternal_failures.logger, "WARNING") as logs:
+            eternal_failures.record("P", "load", "x", file=self.file)
+            eternal_failures.record("Q", "load", "y", file=self.file)
+        self.assertEqual([e["plugin"] for e in self.entries()], ["P", "Q"])
+        self.assertEqual(len([m for m in logs.output if "Could not lock" in m]), 1)
 
     def test_temp_files_are_unique_per_write(self):
         temps = []
