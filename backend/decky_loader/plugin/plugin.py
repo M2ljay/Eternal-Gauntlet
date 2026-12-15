@@ -2,7 +2,7 @@ from asyncio import CancelledError, Task, create_task, sleep, wait
 from json import dumps, load, loads
 from logging import getLogger
 from os import path
-from multiprocessing import Process
+from multiprocessing import Process, Event
 from time import time
 from traceback import format_exc
 
@@ -60,6 +60,10 @@ class PluginWrapper:
 
         self.sandboxed_plugin = SandboxedPlugin(self.name, self.passive, self.flags, self.file, self.plugin_directory, self.plugin_path, self.version, self.author, self.api_version)
         self.proc: Process | None = None
+        # Eternal-Gauntlet containment (eternal_containment.py): set by the backend once it has started;
+        # stopping marks a stop the loader asked for, which is not a failed start.
+        self.started_event: Any = None
+        self.stopping = False
         self._socket = LocalSocket()
         self._listener_task: Task[Any]
         self._method_call_requests: Dict[str, MethodCallRequest] = {}
@@ -139,12 +143,14 @@ class PluginWrapper:
     def start(self):
         if self.passive:
             return self
-        self.proc = Process(target=self.sandboxed_plugin.initialize, args=[self._socket])
+        self.started_event = Event()
+        self.proc = Process(target=self.sandboxed_plugin.initialize, args=[self._socket, self.started_event])
         self.proc.start()
         self._listener_task = create_task(self._response_listener())
         return self
 
     async def stop(self, uninstall: bool = False):
+        self.stopping = True
         try:
             start_time = time()
             if self.passive:

@@ -33,7 +33,7 @@ from .injector import get_gamepadui_tab, Tab
 from .loader import Loader
 from .settings import SettingsManager
 from .updater import Updater
-from . import eternal_policy, eternal_failures
+from . import eternal_policy, eternal_failures, eternal_containment, eternal_home
 from .utilities import Utilities
 from .enums import UserType
 from .wsrouter import WSRouter
@@ -46,6 +46,10 @@ basicConfig(
 )
 
 logger = getLogger("Main")
+if ON_WINDOWS:
+    # Eternal-Gauntlet: its own home folder (DECKY_HOME), copied once from homebrew before any path is read
+    from .localplatform.localplatformwin import get_legacy_unprivileged_path
+    eternal_home.prepare(get_legacy_unprivileged_path())
 plugin_path = path.join(get_privileged_path(), "plugins")
 
 def chown_plugin_dir():
@@ -81,6 +85,8 @@ class PluginManager:
         self.instrumentation = Instrumentation(self)
         eternal_policy.register_routes(self)
         eternal_failures.register_routes(self)
+        self.containment: eternal_containment.Containment | None = None
+        eternal_containment.register_routes(self)
         self.last_webhelper_exit: float = 0
         self.webhelper_crash_count: int = 0
         self.inject_fallback: bool = False
@@ -129,6 +135,8 @@ class PluginManager:
             await self.plugin_loader.disable_reload()
             logger.info("Killing plugins...")
             await self.plugin_loader.shutdown_plugins()
+            if self.containment is not None:
+                self.containment.shutdown()
             logger.info("Disconnecting from WS...")
             self.reinject = False
             await self.ws.disconnect()
@@ -182,6 +190,7 @@ class PluginManager:
     async def load_plugins(self):
         # await self.wait_for_server()
         logger.debug("Loading plugins")
+        self.containment = eternal_containment.Containment.begin(self.settings, path.join(get_privileged_path(), "settings"), self.loop)
         await self.plugin_loader.import_plugins()
         if self.settings.getSetting("pluginOrder", None) == None:
           self.settings.setSetting("pluginOrder", list(self.plugin_loader.plugins.keys()))

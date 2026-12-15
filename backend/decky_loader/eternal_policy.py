@@ -11,12 +11,18 @@ so a source checkout without any of these set behaves like upstream Decky.
 | Store catalogue URL   | DECKY_STORE_URL          | eternal.storeUrl              | none: upstream's store select |
 | Hide the store        | DECKY_HIDE_STORE         | eternal.hideStore             | off     |
 | Quiet developer UI    | DECKY_QUIET_DEVELOPER    | eternal.quietDeveloper        | off     |
+| Plugin containment    | DECKY_CONTAINMENT        | eternal.containment           | record  |
+| Essential plugins     | DECKY_ESSENTIAL_PLUGINS  | eternal.essentialPlugins      | gaming-mode (Core's plugin) |
+
+Containment's default, record, keeps upstream behaviour (every plugin loads) and only writes the
+start ledger and the report; "on" skips plugins and guards against boot loops; "off" writes nothing
+(eternal_containment.py).
 """
 from __future__ import annotations
 
 from logging import getLogger
 from os import getenv
-from typing import TYPE_CHECKING, Any, Dict, Protocol
+from typing import TYPE_CHECKING, Any, Dict, List, Protocol, cast
 from urllib.parse import urlsplit
 
 if TYPE_CHECKING:
@@ -96,6 +102,41 @@ def quiet_developer(settings: SettingsReader | None) -> bool:
     return flag(settings, "DECKY_QUIET_DEVELOPER", "eternal.quietDeveloper")
 
 
+CONTAINMENT_MODES = ("off", "record", "on")
+DEFAULT_CONTAINMENT = "record"
+# Core's own plugin folder: never skipped (only a stand-down loads nothing at all).
+DEFAULT_ESSENTIAL = ("gaming-mode",)
+
+
+def containment_mode(settings: SettingsReader | None) -> str:
+    """off: upstream; record: ledger and report only; on: skip failing plugins, safe start, stand down."""
+    raw = getenv("DECKY_CONTAINMENT")
+    if raw is not None and raw.strip():
+        value = raw.strip().lower()
+        if value in CONTAINMENT_MODES:
+            return value
+        logger.warning(f"Ignoring DECKY_CONTAINMENT={raw!r}: expected off, record or on")
+    if settings is not None:
+        value = settings.getSetting("eternal.containment", None)
+        if isinstance(value, str) and value in CONTAINMENT_MODES:
+            return value
+    return DEFAULT_CONTAINMENT
+
+
+def essential_plugins(settings: SettingsReader | None) -> set[str]:
+    """Plugin names or folder names never skipped for failing (DECKY_ESSENTIAL_PLUGINS is ;-separated)."""
+    names: set[str] = set(DEFAULT_ESSENTIAL)
+    raw = getenv("DECKY_ESSENTIAL_PLUGINS")
+    if raw:
+        names.update(part.strip() for part in raw.split(";") if part.strip())
+    if settings is not None:
+        value = settings.getSetting("eternal.essentialPlugins", None)
+        if isinstance(value, list):
+            items = cast(List[Any], value)
+            names.update(item.strip() for item in items if isinstance(item, str) and item.strip())
+    return names
+
+
 class CoreManagedError(RuntimeError):
     pass
 
@@ -112,6 +153,7 @@ def get_policy(settings: SettingsReader | None) -> Dict[str, Any]:
         "storeUrl": store_url(settings),
         "hideStore": hide_store(settings),
         "quietDeveloper": quiet_developer(settings),
+        "containment": containment_mode(settings),
     }
 
 
