@@ -53,7 +53,8 @@ class SandboxedPlugin:
 
         return self.name
 
-    def initialize(self, socket: LocalSocket):
+    def initialize(self, socket: LocalSocket, started: Any = None):
+        # started: Eternal-Gauntlet containment's multiprocessing Event, set once the backend has started
         self._socket = socket
 
         try:
@@ -131,7 +132,11 @@ class SandboxedPlugin:
                     get_event_loop().create_task(self.Plugin._main())
                 else:
                     get_event_loop().create_task(self.Plugin._main(self.Plugin))
-            get_event_loop().create_task(socket.setup_server(self.on_new_message))
+            async def serve() -> None:
+                await socket.setup_server(self.on_new_message)
+                if started is not None:
+                    started.set()
+            get_event_loop().create_task(serve())
             eternal_failures.clear(self.name, "start")
         except:
             self.log.error(f"Failed to start {self.get_display_name()}!\n{format_exc()}")

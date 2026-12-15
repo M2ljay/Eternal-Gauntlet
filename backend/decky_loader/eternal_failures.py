@@ -160,12 +160,15 @@ def _write(file: str, failures: List[Dict[str, Any]]) -> None:
     for attempt in range(10):
         try:
             replace(temp, file)
-            return
+            break
         except PermissionError:
             if attempt == 9:
                 remove(temp)
                 raise
             sleep(0.05)
+    # Gauntlet's own home folder: the old homebrew\settings keeps a current copy for one release.
+    from . import eternal_home
+    eternal_home.mirror_settings_file(file)
 
 
 def record(plugin: str, stage: str, error: str | BaseException, folder: str | None = None,
@@ -200,6 +203,17 @@ def record(plugin: str, stage: str, error: str | BaseException, folder: str | No
             _write(file, kept)
     except Exception as e:
         logger.error(f"Could not record the {stage} failure of {plugin}: {e}")
+
+
+def current_error(plugin: str, stage: str, file: Optional[str] = None) -> Optional[str]:
+    """The recorded error of `plugin` at `stage`, or None. Never raises."""
+    try:
+        for entry in read(file or default_path())["failures"]:
+            if entry.get("plugin") == plugin and entry.get("stage") == stage:
+                return str(entry.get("error") or "")
+    except Exception:
+        pass
+    return None
 
 
 def clear(plugin: str, stage: str, file: Optional[str] = None) -> None:

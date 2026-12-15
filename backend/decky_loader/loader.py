@@ -177,6 +177,17 @@ class Loader:
                 plugin.disabled = True
                 self.plugins[plugin.name] = plugin
                 return
+            # Eternal-Gauntlet containment: a start skips plugins that keep failing; loading one by hand releases it
+            containment = getattr(self.context, "containment", None)
+            if containment is not None:
+                if batch:
+                    skip = containment.allow(plugin)
+                    if skip is not None:
+                        plugin.disabled = True  # listed by Decky as disabled; enabling it tries it again
+                        self.plugins[plugin.name] = plugin
+                        return
+                elif containment.skipped_now(plugin.name):
+                    containment.release(plugin.name)
             if plugin.name in self.plugins:
                     if not "debug" in plugin.flags and refresh:
                         self.logger.info(f"Plugin {plugin.get_display_name()} is already loaded and has requested to not be re-loaded")
@@ -188,6 +199,8 @@ class Loader:
                 self.logger.info(f"Plugin {plugin.get_display_name()} is passive")
 
             self.plugins[plugin.name] = plugin.start()
+            if containment is not None:
+                containment.watch(plugin, self.retry_start)
             self.logger.info(f"Loaded {plugin.get_display_name()}")
             eternal_failures.clear(plugin.name, "load")
             eternal_failures.clear(plugin_directory, "load")
@@ -209,6 +222,14 @@ class Loader:
         for directory in directories:
             self.logger.info(f"found plugin: {directory}")
             await self.import_plugin(path.join(self.plugin_path, directory, "main.py"), directory, False, True)
+        containment = getattr(self.context, "containment", None)
+        if containment is not None:
+            containment.all_queued()
+
+    def retry_start(self, plugin: PluginWrapper):
+        """Eternal-Gauntlet containment: start a plugin once more after a failed start (a reload)."""
+        if self.plugins.get(plugin.name) is plugin:
+            self.reload_queue.put_nowait((plugin.file, plugin.plugin_directory, False))
 
     def report_orphan_folders(self, plugin_directories: List[str]):
         """Eternal-Gauntlet: folders in plugins/ without plugin.json are never loaded; report them (stage "scan")."""
