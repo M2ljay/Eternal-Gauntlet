@@ -45,6 +45,8 @@ watch for Decky's QAM tab).
 | Failure report | `eternal_failures.py`, hooks in `loader.py`, `plugin/sandboxed_plugin.py`, `plugin-loader.tsx`; `tests/test_eternal_failures.py` | `Core:` | done | done |
 | Transactional installs | `eternal_install.py`, `browser.py` (`_install`, `uninstall_plugin`); `tests/test_eternal_install.py` | `Core:` | done | done |
 | Quiet developer surfaces | `eternal_policy.py`; frontend settings pages; `tests/test_eternal_quiet_developer.py` | `Core:` | done | done |
+| Plugin containment | `eternal_containment.py`, `eternal_policy.py`, hooks in `loader.py`, `main.py`, `plugin/plugin.py`, `plugin/sandboxed_plugin.py`; `tests/test_eternal_containment.py` | `Core:` | done (Mark V) | done (Mark V) |
+| Home folder | `eternal_home.py`, `localplatformwin.py` (one hook), `main.py`, `eternal_failures.py` (mirror); `tests/test_eternal_home.py` | `Core:` | done (Mark V) | done (Mark V) |
 | Windows CI | `.github/workflows/eternal-build-windows.yml` | `CI:` | done | done |
 | Branding | PE version resource, product name | `Branding:` | not yet | not yet (`playhub-version.txt` from `eternal/base` still pins 3.3.1) |
 | Fork notes | `ETERNAL.md`, `CHANGELOG-ETERNAL.md` | `Docs:` | this file | this file |
@@ -61,15 +63,21 @@ through the WebSocket route `eternal/get_policy` (`frontend/src/eternal.ts`).
 | Store catalogue | `DECKY_STORE_URL` | `eternal.storeUrl` | none (upstream's store select, `https://plugins.deckbrew.xyz/plugins`) | the store, plugin update checks and the install counter use this URL; the store select is hidden |
 | Hide the store | `DECKY_HIDE_STORE` | `eternal.hideStore` | off | hides the QAM store button and the store select |
 | Quiet developer surfaces | `DECKY_QUIET_DEVELOPER` | `eternal.quietDeveloper` | off | hides the developer-mode toggle, the Developer and Testing pages, the update-channel and store selects, and developer actions in the plugin list (hiding only) |
+| Plugin containment | `DECKY_CONTAINMENT` (`off`, `record`, `on`) | `eternal.containment` (same strings) | `record` | `record`: the start ledger and the containment report are written, every plugin loads as upstream; `on`: failing plugins are skipped, safe start and stand-down act; `off`: nothing is written |
+| Essential plugins | `DECKY_ESSENTIAL_PLUGINS` (names or folders, `;`-separated) | `eternal.essentialPlugins` (list) | `gaming-mode` (Core's plugin) | never skipped or ended for failing; only a stand-down holds them back. Added to the default, never replacing it |
+| Home folder | `DECKY_HOME` (absolute path) | none (the setting would live in the folder it names) | none: upstream's `homebrew` | Gauntlet's root moves to this folder after a one-time copy (below). Windows only |
 
-Flags accept `1/0`, `true/false`, `yes/no`, `on/off`; settings must be JSON booleans. The store URL must be http(s)
+Flags accept `1/0`, `true/false`, `yes/no`, `on/off`; settings must be JSON booleans (containment and the essential
+list take the strings shown).
+`get_policy` also answers `containment`. The store URL must be http(s)
 with no query or fragment. `pyinstaller.spec` bakes `DECKY_CORE_MANAGED` from the build environment with
 `os.environ.setdefault`, so a value Core sets when it starts Decky still wins.
 
 ## Failure report (`gauntlet-failures.json`)
 
 `<homebrew>/settings/gauntlet-failures.json` (on Windows `%USERPROFILE%\homebrew\settings\`, or
-`PRIVILEGED_PATH\settings\`) holds the plugin failures that are still current, for Core Health. Written by
+`PRIVILEGED_PATH\settings\`; under `DECKY_HOME\settings\` once the home folder has moved, mirrored back into
+`homebrew\settings\` for one release) holds the plugin failures that are still current, for Core Health. Written by
 `eternal_failures.py`; also readable over WebSocket as `eternal/get_failures`. Absent file = no failures recorded.
 
 ```json
@@ -109,6 +117,130 @@ with no query or fragment. `pyinstaller.spec` bakes `DECKY_CORE_MANAGED` from th
   that it writes anyway (and logs it once), so a stuck lock never drops a report. The lock file stays; never delete
   it. Readers (Core) take no lock: read the report with sharing (do not lock it), and treat an unreadable file as
   "no data" and retry later.
+
+## Home folder (`DECKY_HOME`, Windows)
+
+`eternal_home.py`. Upstream keeps everything in `%USERPROFILE%\homebrew` (or `UNPRIVILEGED_PATH`, then
+`PRIVILEGED_PATH`). When `DECKY_HOME` names another absolute folder (Core: `%LOCALAPPDATA%\Eternal\Gauntlet`), the
+loader moves its root there with a one-time **copy**:
+
+1. At the loader's start, before any path is read, every top-level folder of the old tree except `services` (Core's:
+   the loader executables, `core-decky.json`), `logs` (old logs stay) and `plugins.gauntlet-staging` is copied into
+   `<home>\.gauntlet-migration-<id>\` (links stay links).
+2. Every file is checked against its source by SHA-256 (links by their target).
+3. Each folder is renamed into `<home>`. A folder already there is set aside as `<name>.before-migration-<UTC time>`,
+   never deleted or merged.
+4. `<home>\settings\gauntlet-home.json` is written last (`{"home": 2, "migratedFrom", "migratedAt", "copied",
+   "setAside", "files", "bytes"}`). It is the commit point: without it the old tree stays in use.
+
+Nothing in the old tree is changed or deleted. A failed copy or check is logged, shown in the containment report
+(`home.error`), leaves the old tree in use and is tried again at the next start; only Gauntlet's own staging copy is
+removed. Plugin backends never migrate: they read the marker, so they always agree with the loader, and they get the new
+root as `DECKY_HOME` and their folders as `DECKY_PLUGIN_SETTINGS_DIR`, `DECKY_PLUGIN_RUNTIME_DIR`, `DECKY_PLUGIN_LOG_DIR`
+and `DECKY_PLUGIN_DIR`, as upstream. A plugin that hard-codes `~\homebrew` still finds the old copy (stale).
+
+The old tree stays readable as a fallback for this release: `gauntlet-failures.json` and `gauntlet-containment.json` are
+mirrored into `homebrew\settings\` after every write (`MIRROR_LEGACY_REPORTS`; remove it in the release after the one
+Core pins with `DECKY_HOME`). Without `DECKY_HOME`, or when it names the old tree, nothing changes. The variable is
+read on Windows only (`localplatformwin.get_unprivileged_path`); upstream Decky does not read it (it only sets it for
+plugins), so an upstream loader started with it keeps `homebrew`.
+
+## Plugin containment (`gauntlet-starts.json`, `gauntlet-containment.json`)
+
+`eternal_containment.py`. Not a sandbox: it limits what a **broken** plugin does to later starts. Mode
+`DECKY_CONTAINMENT` (`record` by default: it records and names, and changes nothing).
+
+**A plugin backend's start.** `PluginWrapper.start` passes the backend a `multiprocessing.Event`; the backend sets it
+once `main.py` imported, `_migration` ran, `Plugin` was created, `_main` was scheduled and its socket is open (a `_main`
+that blocks the loop before its first `await` never sets it). The loader watches each start: **started**, **crashed**
+(the process ended first; when it ended with a non-zero code without recording, the loader records stage `start`
+itself: *The backend process ended while starting (exit code N)*), **hung** (not started within 90 s: stage `start`,
+*The backend did not finish starting within 90 s*), **slow** (started after that; the plugin was left alone), or
+**stopped** (the loader stopped it on purpose: no failure). With `on`, a hung backend is ended (`Process.kill`, on
+Windows `TerminateProcess`) and a crashed or hung plugin is started once more after 2 s; essential plugins are never
+ended for being slow.
+
+**Skipped and named.** A plugin whose last two start attempts with the same files (`plugin.json`, `package.json`,
+`main.py`) crashed or hung, in one start or across starts, is skipped at the next start: not started, listed by Decky
+as disabled (so the frontend, the plugin list and every route work unchanged), and named in the report. It stays
+skipped until its files change (a newer version), it is enabled again in Decky's plugin list, or Core calls
+`eternal/retry_plugin`. Essential plugins (Core's `gaming-mode` and `DECKY_ESSENTIAL_PLUGINS`) are never skipped
+for failing.
+
+**Boot-loop guard.** Every loader start is a "boot" in the ledger, unclean until it **settles**: every backend has an
+outcome and the loader stayed up 60 s more, or it shut down on purpose (on Windows Decky is ended with
+`TerminateProcess`, so no exit hook is relied on). Two unclean boots in a row within 10 minutes: **safe start**, only
+essential plugins load. The plugin that was the culprit of both (the first to crash or hang in it, else the last one
+still starting when it ended) is skipped as above (`boot-loop`). A third unclean boot after a safe start: **stand
+down**, no plugin loads at all; Big Picture and Decky's own UI still come up. A settled start ends the run.
+`eternal/containment_reset` (Core's *Load them again*) forgets every strike and unclean boot and loads what this start
+skipped.
+
+`<root>\settings\gauntlet-starts.json` (the ledger, loader-only, 20 boots):
+
+```json
+{
+  "format": 1,
+  "resetAt": null,
+  "releases": { "Forge": 1797000000.0 },
+  "boots": [
+    {
+      "id": "3f2a9c1b7d04", "epoch": 1797000100.0, "startedAt": "2026-12-14T21:00:00Z", "loader": "v3.3.1",
+      "containment": "on", "enforced": true, "mode": "normal", "decided": { "mode": "normal", "reason": null,
+      "uncleanStarts": 0, "culprit": null }, "settled": true, "settledAt": "2026-12-14T21:01:12Z", "ended": null,
+      "order": ["Awesome Mix", "Forge"],
+      "plugins": {
+        "Forge": { "folder": "eternal-forge", "version": "1.4.0", "fingerprint": "9c0e1b2a3d4f5e6a",
+                   "attempts": [ { "outcome": "crashed", "epoch": 1797000102.0, "error": "ImportError: ..." } ],
+                   "skipped": null }
+      }
+    }
+  ]
+}
+```
+
+**For Core:** `<root>\settings\gauntlet-containment.json` (rewritten on every change; also `eternal/get_containment`;
+mirrored into `homebrew\settings\` while the home folder has moved). Read it with sharing, like the failure report;
+missing = containment off or an older Gauntlet.
+
+```json
+{
+  "format": 1,
+  "updated": "2026-12-14T21:00:03Z",
+  "loader": "v3.3.1",
+  "containment": "on",
+  "start": { "id": "3f2a9c1b7d04", "startedAt": "2026-12-14T21:00:00Z", "mode": "safe", "wouldBe": "safe",
+             "reason": "two-unclean-starts", "uncleanStarts": 2, "culprit": "Forge", "settled": false },
+  "skipped": [
+    { "plugin": "Forge", "folder": "eternal-forge", "version": "1.4.0", "reason": "boot-loop", "strikes": 0,
+      "since": "2026-12-14T21:00:00Z", "error": null, "enforced": true },
+    { "plugin": "Awesome Mix", "folder": "eternal-mix", "version": "1.3.0", "reason": "safe-start",
+      "since": "2026-12-14T21:00:00Z", "enforced": true }
+  ],
+  "willSkip": [
+    { "plugin": "Assemble", "folder": "eternal-assemble", "reason": "crashed-at-start", "strikes": 2,
+      "error": "Traceback ...\nModuleNotFoundError: No module named 'pypresence'", "enforced": true }
+  ],
+  "home": { "legacy": "C:\\Users\\vonn\\homebrew", "home": "C:\\Users\\vonn\\AppData\\Local\\Eternal\\Gauntlet",
+            "migrated": true, "error": null, "migratedAt": "2026-12-14T20:59:58Z" }
+}
+```
+
+- `start.mode`: what this start did, `normal`, `safe` or `stand-down` (always `normal` in `record`); `wouldBe`: what
+  `on` would have done. `reason`: `two-unclean-starts`, `unclean-after-safe-start` or `null`.
+- `skipped[].reason`: `crashed-at-start`, `hung-at-start`, `boot-loop` (these last until released or a new version),
+  `safe-start`, `stand-down` (this start only). `enforced: false` = record mode, the plugin loaded anyway. `error`: the
+  last start error (at most 500 characters, the end kept). `since`: the start that first skipped it.
+- `willSkip`: plugins that failed their second start in a row during this start (they are down now and skipped next
+  time).
+- `home`: the home folder's state this start (`null` without `DECKY_HOME`).
+- Routes: `eternal/get_containment` (the report), `eternal/retry_plugin(name)` (release and load now; `false` if not
+  installed), `eternal/containment_reset()` (Load them again; answers the names it loaded).
+
+**Limits.** No Job Objects, memory caps or priority (the design's per-plugin Job is not built), no hang watchdog after a
+backend has started, no permissions, no signatures or rollback (GAUNTLET-CONTAINMENT.md sections 2 and 4). Frontend
+failures are reported (stage `frontend`) but are not strikes. A boot ended by Core within 60 s of its plugins starting
+(an update, a restart) counts as unclean, which is why `record` is the default until the TV has shown clean ledgers.
 
 ## Transactional installs
 
