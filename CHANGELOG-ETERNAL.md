@@ -3,7 +3,28 @@
 Fork changes only; upstream's history is in git. Both lines carry the same layers unless noted.
 See ETERNAL.md for details.
 
-## Unreleased
+## 4.0.0-pre1+eternal.6 (Mark V milestone 2; `eternal/main` only so far)
+
+The 3.x line (`eternal/v3`, next `3.3.1+eternal.5`) does not carry these two layers yet.
+
+- Plugin containment (`DECKY_CONTAINMENT`, default `record`): every start of a plugin backend is watched (started,
+  crashed, hung after 90 s). With `on`, a plugin whose last two starts crashed or hung is skipped at the next start,
+  listed as disabled and named in `settings/gauntlet-containment.json`, until a new version is installed, it is enabled
+  again, or Core asks to try it again; a crashed or hung start is tried once more; a hung backend is ended.
+- Boot-loop guard: a start ledger (`settings/gauntlet-starts.json`). Two unclean starts in a row within 10 minutes
+  give a safe start (only Core's plugin and the essential plugins load) and skip the plugin that was the culprit of
+  both; a third unclean start stands down (no plugins; Big Picture still comes up). In `record`, it only says what it
+  would do.
+- Report for Core: `settings/gauntlet-containment.json` and the routes `eternal/get_containment`,
+  `eternal/retry_plugin`, `eternal/containment_reset`. A hang, and a backend that ended with a non-zero code without
+  recording why, are now recorded in `gauntlet-failures.json` (stage `start`).
+- Home folder (`DECKY_HOME`, Windows): Gauntlet moves its root to its own folder with a one-time copy from `homebrew`
+  (SHA-256 checked, committed by `settings/gauntlet-home.json`). The old folder is never changed or deleted, stays in use
+  if the copy fails, and gets a current copy of the two reports for one release. Without `DECKY_HOME` nothing changes.
+- Decky's plugin API is unchanged: plugins get the same `DECKY_*` variables (pointing at the new root once moved), and
+  the backend's `initialize` takes the start event as an optional second argument.
+
+## 4.0.0-pre1+eternal.5 and 3.3.1+eternal.4 (2026-12, pinned by Core)
 
 - Installs: `file://` artifacts are percent-decoded (a ZIP in a path with spaces installs); renames in an install,
   update, rollback or uninstall are retried briefly on a Windows sharing violation; a top folder Windows cannot hold
