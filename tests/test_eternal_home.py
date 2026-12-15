@@ -166,7 +166,11 @@ class HomeTests(unittest.TestCase):
         eternal_home.prepare(self.legacy)
         link = os.path.join(self.home, "data", "roms")
         self.assertTrue(os.path.islink(link))
-        self.assertEqual(os.readlink(link), target)
+        # Windows may hand the copied link back in its \\?\ long-path form; both name the same folder.
+        found = os.readlink(link)
+        if found.startswith("\\\\?\\"):
+            found = found[4:]
+        self.assertEqual(found, target)
 
     def test_windows_platform_layer_follows_the_marker(self):
         with mock.patch.dict(os.environ, {"PRIVILEGED_PATH": self.legacy}):
