@@ -8,7 +8,7 @@ are. The reconnect patch is by Andrea Sgarro (LoZazaMastro), see PLAYHUB-RECONNE
 
 | Branch | Base | Carries |
 | --- | --- | --- |
-| `eternal/main` | upstream `main` (4.x; `v4.0.0-pre1` = `24082fe` + `a1bb3f7`) | everything below; for the ES-module Steam client |
+| `eternal/main` | upstream `main` (4.x; `v4.0.0` = `374ac9b`) | everything below; for the ES-module Steam client |
 | `eternal/v3` | `eternal/base` (upstream `v3.3.1`) | everything below; for today's webpack Steam client |
 | `eternal/base` | upstream `v3.3.1` (`ffd103b`) | the Playhub reconnect patch only (`fd244da`), as shipped in Playhub's assets |
 

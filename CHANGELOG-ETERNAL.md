@@ -3,6 +3,12 @@
 Fork changes only; upstream's history is in git. Both lines carry the same layers unless noted.
 See ETERNAL.md for details.
 
+## 4.0.0+eternal.7 (Decky Loader 4.0.0)
+
+- Merges upstream's `v4.0.0` release (`374ac9b`: the tabs patching API, lint, the `@decky/ui` bump) into `eternal/main`.
+  Every Eternal layer is unchanged; the fork tests pass. Core pins this for the ES-module Steam client, which Steam's
+  stable channel now ships.
+
 ## 4.0.0-pre1+eternal.6 (Mark V milestone 2; `eternal/main` only so far)
 
 The 3.x line (`eternal/v3`, next `3.3.1+eternal.5`) does not carry these two layers yet.
